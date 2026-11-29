@@ -17,7 +17,7 @@ export default function CheckoutReturn() {
   const userId = useAppStore(state => state.user?.id);
   const orderId = params.get('order_id') || '';
   const canceled = location.pathname === '/checkout/cancel';
-  const { status: pass, refresh } = useStudyPass();
+  const { status: pass, readState: passRead, refresh } = useStudyPass({ automatic: false });
   const [result, setResult] = useState<{ token: string; order: CheckoutOrder } | null>(null);
   const [error, setError] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -38,7 +38,7 @@ export default function CheckoutReturn() {
       setResult({ token, order: data });
       terminal.current = data.state !== 'pending';
       if (data.state === 'expired' && userId !== undefined) clearExpiredCheckoutAttempt(userId, data.id);
-      if (data.state === 'fulfilled' || data.state === 'refunded') void refresh();
+      if (data.state === 'fulfilled') void refresh();
     } catch {
       if (request === generation.current) { setError(true); setResult(null); }
     } finally {
@@ -74,14 +74,19 @@ export default function CheckoutReturn() {
       ) : <>
         <p role="status">{order ? t('checkout.' + order.state) : !error ? t('checkout.checking') : t('checkout.unknown')}</p>
         {error && <p role="alert">{t('checkout.checkFailed')}</p>}
-        <button type="button" className="btn btn-primary" disabled={checking} onClick={() => { void check(); }}>{t('checkout.refresh')}</button>
+        <button type="button" className="btn btn-primary" disabled={checking || (order?.state === 'fulfilled' && passRead === 'loading')} onClick={() => { void check(); }}>{t('checkout.refresh')}</button>
         {order?.state === 'pending' && safeStripeCheckoutUrl(order.checkout_url) && (
           <button type="button" className="btn" disabled={checking} onClick={() => {
             const url = safeStripeCheckoutUrl(order.checkout_url);
             if (url) checkoutNavigation.assign(url);
           }}>{t('checkout.resume')}</button>
         )}
-        {order?.state === 'fulfilled' && <StudyPassPanel status={pass} />}
+        {order?.state === 'fulfilled' && (
+          passRead === 'idle' || passRead === 'loading' ? <p role="status">{t('checkout.passChecking')}</p>
+            : passRead === 'unavailable' || !pass?.enabled ? <p role="status">{t('checkout.passUnavailable')}</p>
+              : pass.status !== 'active' ? <p role="status">{t('checkout.passInactive')}</p>
+                : <StudyPassPanel status={pass} showPurchase={false} />
+        )}
       </>}
       <p><Link to="/practice">{t(order?.state === 'expired' ? 'checkout.reviewOffer' : 'checkout.back')}</Link></p>
     </section>

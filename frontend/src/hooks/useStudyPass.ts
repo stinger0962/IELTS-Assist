@@ -20,33 +20,46 @@ export function isStudyPassStatus(value: unknown): value is StudyPassStatus {
     typeof v.full_mock_access === 'boolean';
 }
 
-export function useStudyPass() {
+type ReadState = 'idle' | 'loading' | 'ready' | 'unavailable';
+
+export function useStudyPass({ automatic = true }: { automatic?: boolean } = {}) {
   const token = useAppStore(state => state.token);
   const [result, setResult] = useState<{ token: string; status: StudyPassStatus } | null>(null);
+  const [read, setRead] = useState<{ token: string; state: ReadState } | null>(null);
   const generation = useRef(0);
   const refresh = useCallback(async () => {
     const request = ++generation.current;
     if (!token) return;
+    setRead({ token, state: 'loading' });
     try {
-      const response = await api.get('/study-pass');
+      const response = await api.get('/study-pass', { timeout: 8_000 });
       if (request === generation.current) {
-        setResult(isStudyPassStatus(response.data) ? { token, status: response.data } : null);
+        const status = isStudyPassStatus(response.data) ? response.data : null;
+        setResult(status ? { token, status } : null);
+        setRead({ token, state: status ? 'ready' : 'unavailable' });
       }
     } catch {
       // An older server or transient outage must not break free practice.
-      if (request === generation.current) setResult(null);
+      if (request === generation.current) {
+        setResult(null);
+        setRead({ token, state: 'unavailable' });
+      }
     }
   }, [token]);
 
   useEffect(() => {
-    void refresh();
+    if (automatic) void refresh();
     const onFocus = () => { void refresh(); };
-    window.addEventListener('focus', onFocus);
+    if (automatic) window.addEventListener('focus', onFocus);
     return () => {
       ++generation.current;
       window.removeEventListener('focus', onFocus);
     };
-  }, [refresh]);
+  }, [automatic, refresh]);
 
-  return { status: result?.token === token ? result.status : null, refresh };
+  return {
+    status: result?.token === token ? result.status : null,
+    readState: read?.token === token ? read.state : 'idle',
+    refresh,
+  };
 }

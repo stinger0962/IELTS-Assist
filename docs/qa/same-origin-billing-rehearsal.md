@@ -68,7 +68,15 @@ the authorized TLS route or Stripe works.
 Confirm public webhook reachability without successful execution. Then
 enable only this isolated runtime, confirm the pre-created Stripe Price, and
 exercise $19 test checkout and signed completion. Capture status only, not
-credentials, Checkout URLs or account/learner details. Use a second tab on the
+credentials, Checkout URLs or account/learner details. Start as a fresh seeded
+learner without an active pass and verify a seeded full mock is locked. After
+Stripe returns to the rehearsal origin and the signed event settles, verify
+both the owned order's **Test order fulfilled** receipt and the server-backed
+**Pass active** display, then open one previously locked seeded full
+mock. A fulfilled receipt alone is not a pass read. If access is unavailable,
+use **Check again** without starting another checkout.
+
+Use a second tab on the
 same sandbox learner to check recovery: an order conflict offers **Find existing
 test order**, which opens the owned status page in the rehearsal namespace. It
 must not start another Stripe session. A lost or unverified lookup must not

@@ -298,6 +298,40 @@ describe('Owned checkout return', () => {
     expect(create).not.toHaveBeenCalled();
     expect(checkoutNavigation.assign).not.toHaveBeenCalled();
   });
+  it.each(['timeout', 'malformed'] as const)('keeps the receipt visible while a %s pass read recovers', async failure => {
+    const status = vi.spyOn(checkoutAPI, 'status').mockResolvedValue(response({ ...order, state: 'fulfilled', checkout_url: null }));
+    let finish!: () => void;
+    const read = vi.mocked(api.get).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => failure === 'timeout' ? reject(new Error('timeout')) : resolve(response({ status: 'active' }));
+    }));
+    const create = vi.spyOn(checkoutAPI, 'create');
+    render(<MemoryRouter initialEntries={['/checkout/return?order_id=' + id]}><CheckoutReturn /></MemoryRouter>);
+    expect(await screen.findByText('Test order fulfilled.')).toBeInTheDocument();
+    expect(screen.getByText('Checking your Study Pass access…')).toBeInTheDocument();
+    expect(screen.queryByText(i18n.t('studyPass.active'), { exact: false })).not.toBeInTheDocument();
+    await act(async () => { finish(); });
+    expect(await screen.findByText(/Could not verify your Study Pass access/)).toBeInTheDocument();
+    expect(screen.getByText('Test order fulfilled.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByText(i18n.t('studyPass.active'), { exact: false })).toBeInTheDocument();
+    expect(screen.queryByText(/Could not verify your Study Pass access/)).not.toBeInTheDocument();
+    expect(status.mock.calls).toEqual([[id], [id]]);
+    expect(read.mock.calls).toEqual([['/study-pass', { timeout: 8_000 }], ['/study-pass', { timeout: 8_000 }]]);
+    expect(screen.queryByText(i18n.t('studyPass.details'))).not.toBeInTheDocument();
+    expect(checkoutAPI.offer).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(checkoutNavigation.assign).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a verified but inactive pass from a fulfilled order in Chinese', async () => {
+    await i18n.changeLanguage('zh');
+    vi.spyOn(checkoutAPI, 'status').mockResolvedValue(response({ ...order, state: 'fulfilled', checkout_url: null }));
+    vi.mocked(api.get).mockResolvedValue(response({ ...pass, status: 'none', full_mock_access: false }));
+    render(<MemoryRouter initialEntries={['/checkout/return?order_id=' + id]}><CheckoutReturn /></MemoryRouter>);
+    expect(await screen.findByText('测试订单已完成。')).toBeInTheDocument();
+    expect(await screen.findByText(/尚未显示为已激活/)).toBeInTheDocument();
+    expect(screen.queryByText(i18n.t('studyPass.active'), { exact: false })).not.toBeInTheDocument();
+  });
   it('an expired owned receipt clears only its bound attempt and never resumes or starts payment', async () => {
     const prefix = deployment.browserStorageKey('ielts:test-checkout:v1:11:');
     const expiredRecord = prefix + 'expired-offer';
