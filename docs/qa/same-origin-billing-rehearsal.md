@@ -81,8 +81,12 @@ when Stripe still confirms expired, unpaid, and explicitly no PaymentIntent.
 The old receipt remains readable with no resume link; a matching stored tab
 attempt can be cleared and the learner must explicitly start again from
 Practice. This is not a timer and does not retry a payment automatically.
-Leave ambiguous provider state, known payment history, and unbound browser
-attempts for operator review. Check sibling tabs cannot create overlapping
+Also simulate a lost create response before the tab stores the order ID. After
+confirmed expiry, its original request key can be matched read-only to the
+authorized test receipt and bound before visiting it. Only that authenticated
+expired receipt may clear the bound attempt. A generic lookup can open another
+owned receipt but cannot bind or clear an unmatched attempt. Leave ambiguous
+provider state, known payment history, and unverified keys for operator review. Check sibling tabs cannot create overlapping
 replacement orders. Do not enable Stripe's automatic expired-session recovery
 links. A contradictory late payment is flagged in the old order's event audit
 and does not grant access or affect a replacement.

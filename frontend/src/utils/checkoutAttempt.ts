@@ -39,6 +39,15 @@ export function obtainCheckoutAttempt(userId: number, offer: CheckoutOffer): { k
   return { key: attempt.key, recovered: false };
 }
 
+export function checkoutRecoveryKey(userId: number, offer: CheckoutOffer): string | undefined {
+  // A stale UUID still helps identify its receipt, but can never start a payment.
+  try {
+    const current = JSON.parse(sessionStorage.getItem(storageKey(userId, offer)) || 'null') as Attempt | null;
+    if (current && typeof current.key === 'string' && isOrderId(current.key) &&
+        typeof current.createdAt === 'number' && Number.isFinite(current.createdAt)) return current.key;
+  } catch { /* No safe key available; general lookup remains read-only. */ }
+}
+
 export function rememberCheckoutOrder(userId: number, offer: CheckoutOffer, key: string, orderId: string) {
   try {
     const storage = storageKey(userId, offer);

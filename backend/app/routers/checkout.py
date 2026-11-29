@@ -12,7 +12,9 @@ from app.database import get_db
 from app.models.models import User
 from app.same_origin_route import ORIGIN as REHEARSAL_ORIGIN, PREFIX as REHEARSAL_PREFIX
 from app.services.auth import get_current_user
-from app.services.checkout import Offer, checkout_status, current_checkout_id, process_notification, start_checkout
+from app.services.checkout import (
+    Offer, checkout_attempt_id, checkout_status, current_checkout_id, process_notification, start_checkout,
+)
 from app.services.stripe_test import StripeTestAdapter, UnsupportedStripeEvent
 
 router = APIRouter()
@@ -125,12 +127,21 @@ def create_order(body: CreateOrder, request: Request, db: Session = Depends(get_
 @router.get('/orders/current')
 def get_current_order(request: Request, response: Response, db: Session = Depends(get_db),
                       user: User = Depends(get_current_user)):
-    _, adapter = _required_sandbox(request)
-    order_id = current_checkout_id(db, user.id, adapter.scope)
+    offer, adapter = _required_sandbox(request)
+    keys = request.headers.getlist('x-checkout-attempt')
+    headers = {'Cache-Control': 'private, no-store'}
+    if keys and (len(keys) != 1 or not re.fullmatch(
+            r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', keys[0])):
+        raise HTTPException(400, 'Invalid checkout recovery request', headers=headers)
+    matched = checkout_attempt_id(db, user.id, keys[0], offer, adapter.scope) if keys else None
+    order_id = matched or current_checkout_id(db, user.id, adapter.scope)
     if order_id is None:
-        raise HTTPException(404, 'No current checkout order', headers={'Cache-Control': 'private, no-store'})
-    response.headers['Cache-Control'] = 'private, no-store'
-    return {'id': order_id, 'test_mode': True}
+        raise HTTPException(404, 'No current checkout order', headers=headers)
+    response.headers.update(headers)
+    body = {'id': order_id, 'test_mode': True}
+    if keys:
+        body['attempt_matched'] = matched is not None
+    return body
 
 
 @router.get('/orders/{order_id}')

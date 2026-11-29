@@ -128,6 +128,48 @@ def test_current_order_recovers_cross_tab_conflict_without_provider_or_grant(
     assert test_db.query(StudyPassGrant).count() == 0
 
 
+def test_exact_attempt_lookup_is_read_only_and_offer_owner_and_scope_bound(
+        client, auth_token, test_db, sandbox):
+    from app.services.auth import get_current_user
+
+    key = '8a064cbd-4a04-4f4d-8aeb-422daae96e02'
+    path = '/api/checkout/orders/current'
+    headers = {**auth(auth_token), 'X-Checkout-Attempt': key}
+    oid = order(client, auth_token, key=key).json()['id']
+    row = test_db.get(CheckoutOrder, oid)
+    assert client.get(path, headers={'X-Checkout-Attempt': key}).status_code == 401
+    response = client.get(path, headers=headers)
+    assert response.headers['Cache-Control'] == 'private, no-store'
+    assert response.json() == {'id': oid, 'test_mode': True, 'attempt_matched': True}
+    other_key = 'd5483bc3-8878-4df9-ae8b-4ad00128f44e'
+    assert client.get(path, headers={**headers, 'X-Checkout-Attempt': other_key}).json() == {
+        'id': oid, 'test_mode': True, 'attempt_matched': False,
+    }
+    invalid = client.get(path, headers={**headers, 'X-Checkout-Attempt': 'not-a-key'})
+    assert invalid.status_code == 400 and 'not-a-key' not in invalid.text
+    for name, value in [('amount_minor', 1999), ('provider_price_id', 'price_wrong_fixture')]:
+        original = getattr(row, name)
+        setattr(row, name, value)
+        test_db.commit()
+        assert client.get(path, headers=headers).json()['attempt_matched'] is False
+        setattr(row, name, original)
+        test_db.commit()
+    other = User(email='different@invalid.test', username='different', hashed_password='fixture')
+    test_db.add(other)
+    test_db.commit()
+    client.app.dependency_overrides[get_current_user] = lambda: other
+    try:
+        assert client.get(path, headers=headers).status_code == 404
+    finally:
+        client.app.dependency_overrides.pop(get_current_user)
+    row.provider_account_id = 'acct_wrong_fixture'
+    test_db.commit()
+    assert client.get(path, headers=headers).status_code == 404
+    assert len(sandbox.calls) == 1
+    assert test_db.query(CheckoutOrder).count() == 1
+    assert test_db.query(StudyPassGrant).count() == 0
+
+
 def test_current_order_is_limited_to_configured_provider_scope(client, auth_token, test_db, sandbox):
     oid = order(client, auth_token).json()['id']
     row = test_db.get(CheckoutOrder, oid)
@@ -304,7 +346,8 @@ def test_signed_expiry_releases_only_exact_unpaid_order(
     with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
         monkeypatch.setattr(checkout, "_adapter_factory", lambda **kwargs: StripeTestAdapter(
             **kwargs, http_client=transport, clock=lambda: NOW))
-        reply = order(client, auth_token)
+        original_key = "8a064cbd-4a04-4f4d-8aeb-422daae96e02"
+        reply = order(client, auth_token, key=original_key)
         assert reply.status_code == 200
         oid = reply.json()["id"]
         path = f"/api/checkout/orders/{oid}"
@@ -342,11 +385,14 @@ def test_signed_expiry_releases_only_exact_unpaid_order(
         }
         current = "/api/checkout/orders/current"
         assert client.get(current, headers=headers).json()["id"] == oid
-        assert order(client, auth_token).json()["state"] == "expired"
+        assert order(client, auth_token, key=original_key).json()["state"] == "expired"
         replaced = order(client, auth_token, key="replacement")
         assert replaced.status_code == 200 and replaced.json()["id"] != oid
         assert order(client, auth_token, key="other-replacement").status_code == 409
         assert client.get(current, headers=headers).json()["id"] == replaced.json()["id"]
+        assert client.get(current, headers={**headers, "X-Checkout-Attempt": original_key}).json() == {
+            "id": oid, "test_mode": True, "attempt_matched": True,
+        }
         assert deliver().status_code == 200
 
         # Contradictory late payment evidence cannot activate the old order or

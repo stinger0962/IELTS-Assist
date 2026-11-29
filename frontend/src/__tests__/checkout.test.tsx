@@ -159,6 +159,52 @@ describe('Test checkout offer', () => {
     expect(screen.queryByRole('button', { name: 'Open Stripe test checkout' })).not.toBeInTheDocument();
     expect(create).toHaveBeenCalledTimes(1);
   });
+  it('recovers a lost create response, then clears only the exact expired attempt', async () => {
+    const create = vi.spyOn(checkoutAPI, 'create').mockRejectedValue(new Error('lost create response'));
+    const find = vi.spyOn(checkoutAPI, 'current').mockResolvedValue(response({ id, test_mode: true, attempt_matched: true }));
+    const status = vi.spyOn(checkoutAPI, 'status').mockResolvedValue(response({ ...order, state: 'expired', checkout_url: null }));
+    const first = render(<StudyPassCheckout />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Stripe test checkout' }));
+    await screen.findByRole('alert');
+    first.unmount();
+    const storage = sessionStorage.key(0)!;
+    const original = JSON.parse(sessionStorage.getItem(storage)!);
+    expect(original.orderId).toBeUndefined();
+    sessionStorage.setItem(storage, JSON.stringify({ ...original, createdAt: Date.now() - CHECKOUT_ATTEMPT_TTL_MS - 1 }));
+    const recovery = render(<StudyPassCheckout />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Find existing test order' }));
+    await waitFor(() => expect(checkoutNavigation.assign).toHaveBeenCalledWith('/checkout/return?order_id=' + id));
+    expect(find).toHaveBeenCalledWith(original.key);
+    expect(JSON.parse(sessionStorage.getItem(storage)!).orderId).toBe(id);
+    recovery.unmount();
+    const receipt = render(<MemoryRouter initialEntries={['/checkout/return?order_id=' + id]}><CheckoutReturn /></MemoryRouter>);
+    expect(await screen.findByText('This test checkout expired without payment.')).toBeInTheDocument();
+    expect(sessionStorage.getItem(storage)).toBeNull();
+    expect(status).toHaveBeenCalledWith(id);
+    expect(create).toHaveBeenCalledTimes(1);
+    receipt.unmount();
+    render(<StudyPassCheckout />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Stripe test checkout' }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    expect(create.mock.calls[1][0]).not.toBe(original.key);
+  });
+
+  it.each([false, true])('generic or stale async match keeps unrelated tab state (match: %s)', async matched => {
+    vi.spyOn(checkoutAPI, 'create').mockRejectedValue({ response: { status: 409 } });
+    let resolve!: (value: AxiosResponse) => void;
+    const find = vi.spyOn(checkoutAPI, 'current').mockImplementationOnce(() => new Promise(r => { resolve = r; }));
+    render(<StudyPassCheckout />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Stripe test checkout' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Find existing test order' }));
+    const storage = sessionStorage.key(0)!;
+    const original = JSON.parse(sessionStorage.getItem(storage)!);
+    expect(find).toHaveBeenCalledWith(original.key);
+    const untouched = matched ? { ...original, key: crypto.randomUUID() } : original;
+    sessionStorage.setItem(storage, JSON.stringify(untouched));
+    await act(async () => { resolve(response({ id, test_mode: true, attempt_matched: matched })); });
+    expect(JSON.parse(sessionStorage.getItem(storage)!)).toEqual(untouched);
+    expect(checkoutNavigation.assign).toHaveBeenCalledWith('/checkout/return?order_id=' + id);
+  });
   it('stops on a pending-order conflict instead of cycling new keys', async () => {
     const create = vi.spyOn(checkoutAPI, 'create').mockRejectedValue({ response: { status: 409 } });
     render(<StudyPassCheckout />);
@@ -230,10 +276,12 @@ describe('Checkout request deadlines', () => {
     await checkoutAPI.offer();
     await checkoutAPI.status(id);
     await checkoutAPI.current();
+    await checkoutAPI.current(id);
     await checkoutAPI.create(id);
     expect(read).toHaveBeenCalledWith('/checkout/offer', { timeout: 8_000 });
     expect(read).toHaveBeenCalledWith('/checkout/orders/' + id, { timeout: 8_000 });
     expect(read).toHaveBeenCalledWith('/checkout/orders/current', { timeout: 8_000 });
+    expect(read).toHaveBeenCalledWith('/checkout/orders/current', { timeout: 8_000, headers: { 'X-Checkout-Attempt': id } });
     expect(create).toHaveBeenCalledWith('/checkout/orders', { idempotency_key: id }, { timeout: 30_000 });
   });
 });

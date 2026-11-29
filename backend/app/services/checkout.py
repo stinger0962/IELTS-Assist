@@ -156,6 +156,14 @@ def current_checkout_id(db: Session, user_id: int, scope: GatewayScope) -> str |
     return latest.id if latest and latest.state == "expired" else None
 
 
+def checkout_attempt_id(db: Session, user_id: int, key: str, offer: Offer,
+                        scope: GatewayScope) -> str | None:
+    """Match an exact tab key without creating, resuming, or changing anything."""
+    _scope(scope)
+    order = db.query(CheckoutOrder).filter_by(owner_id=user_id, idempotency_key=key).first()
+    return order.id if order and _matches_scope(order, scope) and _matches_offer(order, offer) else None
+
+
 def _lock_owner(db, user_id):
     user = db.query(User).filter_by(id=user_id).with_for_update().first()
     if not user:

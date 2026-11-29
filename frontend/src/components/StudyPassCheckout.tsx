@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { checkoutAPI, isCheckoutOffer, isCheckoutOrder, isOrderId, safeStripeCheckoutUrl } from '../api/checkout';
-import { obtainCheckoutAttempt, readCheckoutAttempt, rememberCheckoutOrder } from '../utils/checkoutAttempt';
+import { checkoutRecoveryKey, obtainCheckoutAttempt, readCheckoutAttempt, rememberCheckoutOrder } from '../utils/checkoutAttempt';
 import type { CheckoutOffer } from '../api/checkout';
 import { useAppStore } from '../store';
 import { appPath } from '../deployment';
@@ -87,16 +87,20 @@ export default function StudyPassCheckout({ hasDraft = false }: { hasDraft?: boo
   };
 
   const recover = async () => {
-    if (!offer || hasDraft || !blocked || inFlight.current) return;
+    if (!offer || userId === undefined || hasDraft || !blocked || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setRecoveryFailed(false);
     const generationId = generation.current;
     try {
-      const { data } = await checkoutAPI.current();
+      const key = checkoutRecoveryKey(userId, offer);
+      const { data } = await checkoutAPI.current(key);
       if (generationId !== generation.current || draftRef.current) return;
       if (data?.test_mode !== true || typeof data.id !== 'string' || !isOrderId(data.id)) {
         throw new Error('Invalid recovery response');
+      }
+      if (key && data.attempt_matched === true) {
+        rememberCheckoutOrder(userId, offer, key, data.id);
       }
       checkoutNavigation.assign(appPath(`/checkout/return?order_id=${encodeURIComponent(data.id)}`));
     } catch {
