@@ -1,4 +1,9 @@
-# Dashboard-only sandbox verification: proposed staging runbook
+# Dashboard-only sandbox verification: reference runbook
+
+> For the `annababy.cc` checkout rehearsal, follow the [same-origin billing
+> runbook](./same-origin-billing-rehearsal.md) for the canonical webhook URL,
+> access checks, and first-checkout acceptance. The deployment examples below
+> are historical; the Stripe Dashboard event guidance still applies.
 
 Status: design only. No staging URL, host, tunnel, database, secrets or Stripe
 endpoint has been provisioned or verified. This document does not authorize
@@ -188,16 +193,19 @@ settings supply its signing secret. Configure only supported events; a broad
 1. `checkout.session.completed`
 2. `checkout.session.async_payment_succeeded`
 3. `checkout.session.async_payment_failed`
-4. `charge.refunded`
-5. `refund.created`
-6. `refund.updated`
-7. `refund.failed`
-8. `charge.dispute.created`
-9. `charge.dispute.updated`
-10. `charge.dispute.closed`
+4. `checkout.session.expired`
+5. `charge.refunded`
+6. `refund.created`
+7. `refund.updated`
+8. `refund.failed`
+9. `charge.dispute.created`
+10. `charge.dispute.updated`
+11. `charge.dispute.closed`
 
 For the **first card-only success test**, `checkout.session.completed` is enough.
-Add `charge.refunded` for the next full-refund revocation check. Other listed
+Subscribe to `checkout.session.expired` before the separate unpaid-expiry and
+retry rehearsal. Add `charge.refunded` for the full-refund revocation check.
+Other listed
 refund/dispute and delayed-payment events broaden coverage later; delayed
 methods are not currently offered by the card-only adapter. Generic
 `payment_intent.succeeded` and thin events are not substitutes for the supported
