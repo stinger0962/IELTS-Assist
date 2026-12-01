@@ -7,6 +7,7 @@ import wave
 
 import pytest
 from starlette.staticfiles import StaticFiles
+from app.billing_rehearsal_seed import original_reading_exam
 from app.config import settings
 from app.main import app
 from app.models.models import GeneratedPractice, UserPractice
@@ -36,25 +37,23 @@ def offline(monkeypatch):
 
 
 def original_exam(skill):
+    if skill == "reading":
+        return original_reading_exam()
     sections = []
-    for number in range(1, 4 if skill == "reading" else 5):
+    for number in range(1, 5):
         facts = [f"Station {i + 1} stores parcel{i + 1}." for i in range(10)]
         items = [{"text": f"Station {i + 1} stores ____.", "answer": f"parcel{i + 1}"}
                  for i in range(10)]
         section = {"section_number": number, "question_count": 10,
                    "meta": {"topic": f"Original station tour {number}"}}
-        if skill == "reading":
-            section.update(passage={"title": f"Station tour {number}", "content": " ".join(facts)},
-                           questions={"groups": [{"type": "sentence_completion", "items": items}]})
-        else:
-            section.update(format=["conversation", "monologue", "discussion", "lecture"][number - 1],
-                           description="Synthetic delivery fixture, not an IELTS exam",
-                           transcript="Guide: " + " ".join(facts),
-                           audio_url="/audio/fixture-tone.wav", questions={"completion": items})
+        section.update(format=["conversation", "monologue", "discussion", "lecture"][number - 1],
+                       description="Synthetic delivery fixture, not an IELTS exam",
+                       transcript="Guide: " + " ".join(facts),
+                       audio_url="/audio/fixture-tone.wav", questions={"completion": items})
         sections.append(section)
     return {"meta": {"module": f"{skill}_full_test", "topic": "Original delivery fixture",
                      "total_questions": len(sections) * 10,
-                     "time_limit_minutes": 60 if skill == "reading" else 30, "version": "v1"},
+                     "time_limit_minutes": 30, "version": "v1"},
             "sections": sections}
 
 

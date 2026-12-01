@@ -28,7 +28,7 @@ POST_API = {"/api/auth/login", "/api/checkout/orders", WEBHOOK, "/api/generate/t
 NO_PROVIDER = ("OPENAI_API_KEY", "AZURE_SPEECH_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "RESEND_API_KEY")
 
 
-def _validate(settings, env, make_url):
+def _validate(settings, env, make_url, *, seed_only=False):
     if settings.SITE_URL != ORIGIN or settings.STRIPE_TEST_RETURN_ORIGIN != ORIGIN or settings.API_PREFIX != "/api":
         raise StagingPreflightError("Same-host sandbox requires the fixed HTTPS origin and API path")
     if "SITE_URL" not in env or len(env.get("SECRET_KEY", "")) < 32:
@@ -50,6 +50,9 @@ def _validate(settings, env, make_url):
         raise StagingPreflightError("Same-host sandbox requires its dedicated loopback database and role")
     keys = (("STRIPE_TEST_SECRET_KEY", "sk_test_"), ("STRIPE_TEST_WEBHOOK_SECRET", "whsec_"),
             ("STRIPE_TEST_ACCOUNT_ID", "acct_"), ("STRIPE_TEST_PRICE_ID", "price_"))
+    if seed_only and (settings.STUDY_PASS_ENABLED or settings.STRIPE_TEST_CHECKOUT_ENABLED
+                      or any(getattr(settings, field, "") for field, _ in keys)):
+        raise StagingPreflightError("Rehearsal seeding requires both billing flags off and no Stripe credentials")
     for field, prefix in keys:
         value = getattr(settings, field, "")
         if (settings.STUDY_PASS_ENABLED or value) and not re.fullmatch(prefix + r"[A-Za-z0-9_]+", value):
@@ -121,7 +124,7 @@ def _build_app(api, dist):
     return edge
 
 
-def _create_app():
+def _create_app(*, seed_only=False):
     """Validate the dedicated binding before importing the schema-initializing app."""
     if Path(".env").exists() or Path(".env").is_symlink():
         raise StagingPreflightError("Same-host sandbox requires a fresh directory without dotenv")
@@ -131,7 +134,8 @@ def _create_app():
         config = importlib.import_module("app.config")
         config.assert_secret_key_is_safe(config.settings.SECRET_KEY)
         sqlalchemy = importlib.import_module("sqlalchemy")
-        _validate(config.settings, os.environ, importlib.import_module("sqlalchemy.engine").make_url)
+        _validate(config.settings, os.environ, importlib.import_module("sqlalchemy.engine").make_url,
+                  seed_only=seed_only)
         dist = Path(os.environ["IELTS_BILLING_TEST_DIST"])
         if not dist.is_absolute() or ('src="' + PREFIX + '/assets/') not in (dist / "index.html").read_text():
             raise StagingPreflightError("Same-host sandbox requires the dedicated prefixed build")

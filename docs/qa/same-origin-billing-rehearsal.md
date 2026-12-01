@@ -27,7 +27,18 @@ not by browser URL-path isolation.
   `127.0.0.1:55432`, database and role both `ielts_billing_test`, explicit
   `DATABASE_URL` with password and bounded `connect_timeout`, and an independent
   random secret of at least 32 characters. Verify independent ownership and
-  pins before any schema writes. Seed only a synthetic learner and exercises.
+  pins before any schema writes.
+- With the guarded service stopped, both billing flags off and no Stripe keys
+  loaded, run the packaged `python -m app.billing_rehearsal_seed` from that
+  same clean directory with the same validated database and dist settings.
+  At the private terminal prompt, enter a new disposable password twice
+  (20–72 UTF-8 bytes). Do not put it in a command, file, chat, or logs.
+  The command seeds one ordinary learner, `billing-rehearsal@example.invalid`,
+  and one unassigned synthetic Reading mock. It does not grant access, sign
+  in, or call Stripe. On an exact unused fixture a repeat with the same
+  password is harmless; activity, a different password or unexpected
+  rows cause refusal without replacing data. Never use it to reset a paid
+  test or run it against the ordinary website database.
 - Set `SITE_URL` and `STRIPE_TEST_RETURN_ORIGIN` to exactly
   `https://annababy.cc`, and `DAILY_GENERATION_ENABLED=false`. Start with both
   `STUDY_PASS_ENABLED` and `STRIPE_TEST_CHECKOUT_ENABLED` false. Only enable both

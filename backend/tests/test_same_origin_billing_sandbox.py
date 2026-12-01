@@ -142,3 +142,42 @@ def test_inner_checkout_requires_factory_marker_and_root_path(flags, monkeypatch
     request.scope["root_path"] = PREFIX + "other"
     with pytest.raises(ValueError):
         checkout._sandbox(request)
+
+
+def test_seed_preflight_refuses_billing_flags_or_stripe_configuration():
+    config, env = configuration()
+    _validate(config, env, make_url, seed_only=True)
+    config.STRIPE_TEST_SECRET_KEY = "sk_test_synthetic"
+    _validate(config, env, make_url)
+    with pytest.raises(StagingPreflightError, match="both billing flags off"):
+        _validate(config, env, make_url, seed_only=True)
+    config.STRIPE_TEST_SECRET_KEY = ""
+    config.STUDY_PASS_ENABLED = config.STRIPE_TEST_CHECKOUT_ENABLED = True
+    with pytest.raises(StagingPreflightError, match="both billing flags off"):
+        _validate(config, env, make_url, seed_only=True)
+
+
+def test_synthetic_learner_can_sign_in_to_guarded_practice_without_unearned_mock(
+        client, test_db, monkeypatch, tmp_path):
+    from app.billing_rehearsal_seed import EMAIL, _seed_fixture
+    from app.services.auth import get_password_hash, verify_password
+
+    password = "synthetic gated fixture password"
+    _seed_fixture(test_db, password, get_password_hash, verify_password)
+    test_db.commit()
+    monkeypatch.setattr(settings, "STUDY_PASS_ENABLED", False)
+    monkeypatch.setattr(settings, "STRIPE_TEST_CHECKOUT_ENABLED", False)
+    monkeypatch.setattr(app.state, "practice_auto_replenishment_enabled", False, raising=False)
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("Rehearsal practice fixture")
+    with TestClient(_build_app(app, tmp_path), base_url=ORIGIN) as edge:
+        login = edge.post(PREFIX + "/api/auth/login", headers={"Origin": ORIGIN},
+                          data={"username": EMAIL, "password": password})
+        assert login.status_code == 200
+        assert "set-cookie" not in login.headers
+        auth = {"Authorization": "Bearer " + login.json()["access_token"]}
+        assert edge.get(PREFIX + "/practice").status_code == 200
+        assert edge.get(PREFIX + "/api/auth/me", headers=auth).json()["role"] == "free"
+        assert edge.get(PREFIX + "/api/study-pass", headers=auth).json()["full_mock_access"] is False
+        assert edge.get(PREFIX + "/api/generate/daily-reading", headers=auth).json()["practices"] == []
+        assert edge.post(PREFIX + "/api/auth/register", headers={"Origin": ORIGIN}).status_code == 404

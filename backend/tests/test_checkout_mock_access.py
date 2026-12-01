@@ -10,10 +10,12 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
+from app.billing_rehearsal_seed import EMAIL, _seed_fixture
 from app.config import settings
-from app.models.models import GeneratedPractice, StudyPassGrant, UserPractice
+from app.models.models import GeneratedPractice, StudyPassGrant, User, UserPractice
 from app.routers import checkout
 from app.services.stripe_test import StripeTestAdapter
+from app.services.auth import get_password_hash, verify_password
 from tests.test_checkout_http import auth, order, sandbox  # noqa: F401 (fixture)
 from tests.test_full_mock_delivery import offline, original_exam  # noqa: F401 (fixture)
 from tests.test_stripe_test_adapter import NOW, SECRET, StripeFixture, refund, signed
@@ -21,7 +23,7 @@ from tests.test_stripe_test_adapter import NOW, SECRET, StripeFixture, refund, s
 
 @pytest.mark.parametrize("skill,total", [("reading", 30), ("listening", 40)])
 def test_signed_checkout_full_mock_and_refund_keep_saved_results(
-        client, test_db, test_user, auth_token, sandbox, monkeypatch, skill, total):
+        client, test_db, sandbox, monkeypatch, request, skill, total):
     provider = StripeFixture()
     provider.session.update(status="open", payment_status="unpaid", payment_intent=None)
 
@@ -53,11 +55,24 @@ def test_signed_checkout_full_mock_and_refund_keep_saved_results(
         assert response.status_code == 200, response.text
         return response
 
+    if skill == "reading":
+        fixture_password = "synthetic-only fixture password"
+        user_id, first = _seed_fixture(test_db, fixture_password, get_password_hash, verify_password)
+        test_db.commit()
+        assert _seed_fixture(test_db, fixture_password, get_password_hash, verify_password) == (user_id, first)
+        test_db.commit()
+        login = client.post("/api/auth/login", data={"username": EMAIL, "password": fixture_password})
+        assert login.status_code == 200
+        auth_token = login.json()["access_token"]
+        test_user = test_db.get(User, user_id)
+    else:
+        test_user = request.getfixturevalue("test_user")
+        auth_token = request.getfixturevalue("auth_token")
+        first = seed()
     headers = auth(auth_token)
     daily = f"/api/generate/daily-{skill}"
     submit = f"/api/generate/submit-ai-{skill}-exam"
     history = f"/api/generate/recent-exams?skill={skill}"
-    first = seed()
     assert test_user.role == "free"
     assert client.get("/api/study-pass", headers=headers).json()["full_mock_access"] is False
     assert client.get(daily, headers=headers).json() == {"practices": []}
