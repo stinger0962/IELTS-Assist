@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { BookOpen, Headphones, Pen, MessageCircle, Sparkles, RefreshCw, ChevronLeft, Type } from 'lucide-react';
@@ -60,26 +60,61 @@ const ESSAY_TYPE_LABELS: Record<string, string> = {
   two_part: 'Two-Part Question',
 };
 
+// Both daily endpoints return free drills and, only when entitled, full mocks.
+function useDailyMockInventory<T>(
+  load: () => Promise<{ data: { practices?: unknown } }>,
+  onLoaded: (exercises: T[]) => void,
+  token: string | null,
+  userId: number | undefined,
+  fullAccess: boolean,
+  accessResolved: boolean,
+) {
+  const scope = useMemo(() => ({ token, userId, fullAccess }), [token, userId, fullAccess]);
+  const [read, setRead] = useState<{ scope: object; state: 'loading' | 'ready' | 'error' }>();
+  const request = useRef(0);
+  const refresh = useCallback(async () => {
+    const id = ++request.current;
+    setRead({ scope, state: 'loading' });
+    try {
+      const { data } = await load();
+      if (id !== request.current || useAppStore.getState().token !== scope.token ||
+          useAppStore.getState().user?.id !== scope.userId) return;
+      if (!Array.isArray(data?.practices)) throw new Error('Invalid practice inventory');
+      onLoaded(data.practices as T[]);
+      setRead({ scope, state: 'ready' });
+    } catch {
+      if (id === request.current) setRead({ scope, state: 'error' });
+    }
+  // Access changes invalidate the old read even when the endpoint is unchanged.
+  }, [load, onLoaded, scope]);
+  useEffect(() => {
+    if (accessResolved) void refresh();
+    return () => { ++request.current; };
+  }, [accessResolved, refresh]);
+  return { state: read?.scope === scope ? read.state : 'loading', refresh } as const;
+}
+
 // ─── Main Practice Page ──────────────────────────────────────────────────────
 
 export default function Practice() {
   const { t } = useTranslation();
   const [searchParams] = useSearchParams();
-  const { user } = useAppStore();
-  const { status: studyPass, refresh: refreshStudyPass } = useStudyPass();
+  const { user, token } = useAppStore();
+  const { status: studyPass, readState: passRead, refresh: refreshStudyPass } = useStudyPass();
   const isVip = user?.role === 'vip' || (studyPass?.enabled === true && studyPass.full_mock_access);
+  // The daily calls can assign cards. Avoid a speculative locked read followed
+  // immediately by an entitled read on an already-paid learner's first mount.
+  const accessResolved = !token || isVip || studyPass !== null || passRead === 'unavailable';
 
   const [aiReadingExercises, setAIReadingExercises] = useState<AIReadingPractice[]>([]);
   const [currentAIExercise, setCurrentAIExercise] = useState<AIReadingPractice | null>(null);
   const [generatingMore, setGeneratingMore] = useState(false);
   const [poolEmpty, setPoolEmpty] = useState(false);
-  const [readingLoading, setReadingLoading] = useState(false);
   const [recentExams, setRecentExams] = useState<any[]>([]);
   const [reviewExam, setReviewExam] = useState<any>(null);
 
   const [aiListeningExercises, setAIListeningExercises] = useState<AIListeningPractice[]>([]);
   const [currentAIListening, setCurrentAIListening] = useState<AIListeningPractice | null>(null);
-  const [listeningLoading, setListeningLoading] = useState(false);
   const [listeningGeneratingMore, setListeningGeneratingMore] = useState(false);
   const [listeningPoolEmpty, setListeningPoolEmpty] = useState(false);
 
@@ -103,7 +138,6 @@ export default function Practice() {
 
   const [showResult, setShowResult] = useState(false);
   const [result, setResult] = useState<{ correct: number; total: number } | null>(null);
-  const [loading, setLoading] = useState(false);
 
   // Tab + mode state
   type SkillTab = 'reading' | 'listening' | 'grammar' | 'writing' | 'speaking';
@@ -118,7 +152,23 @@ export default function Practice() {
   // Skill insights for snapshot
   const [skillInsights, setSkillInsights] = useState<any>(null);
 
-  useEffect(() => { loadExercises(); }, []);
+  const onReadingLoaded = useCallback((exercises: AIReadingPractice[]) => {
+    setAIReadingExercises(exercises);
+    setPoolEmpty(false);
+  }, []);
+  const onListeningLoaded = useCallback((exercises: AIListeningPractice[]) => {
+    setAIListeningExercises(exercises);
+    setListeningPoolEmpty(false);
+  }, []);
+  const readingInventory = useDailyMockInventory(practiceAPI.getDailyReading, onReadingLoaded, token, user?.id, isVip, accessResolved);
+  const listeningInventory = useDailyMockInventory(practiceAPI.getDailyListening, onListeningLoaded, token, user?.id, isVip, accessResolved);
+  const mockInventory = activeSkill === 'reading' ? readingInventory : activeSkill === 'listening' ? listeningInventory : null;
+
+  useEffect(() => {
+    void loadAIGrammarExercises();
+    void loadAIWritingExercises();
+    void loadAISpeakingExercises();
+  }, []);
 
   // Load insights when active skill changes
   useEffect(() => {
@@ -143,34 +193,6 @@ export default function Practice() {
 
   // Reload recent exams when active skill changes
   useEffect(() => { loadRecentExams(); }, [activeSkill]);
-
-  const loadAIReadingExercises = async () => {
-    setReadingLoading(true);
-    try {
-      const res = await practiceAPI.getDailyReading();
-      const practices = res.data?.practices;
-      setAIReadingExercises(Array.isArray(practices) ? practices : []);
-      setPoolEmpty(false);
-    } catch {
-      // keep existing list
-    } finally {
-      setReadingLoading(false);
-    }
-  };
-
-  const loadAIListeningExercises = async () => {
-    setListeningLoading(true);
-    try {
-      const res = await practiceAPI.getDailyListening();
-      const practices = res.data?.practices;
-      setAIListeningExercises(Array.isArray(practices) ? practices : []);
-      setListeningPoolEmpty(false);
-    } catch {
-      // keep existing list
-    } finally {
-      setListeningLoading(false);
-    }
-  };
 
   const loadAIGrammarExercises = async () => {
     setGrammarLoading(true);
@@ -219,17 +241,6 @@ export default function Practice() {
       const res = await practiceAPI.getRecentExams(activeSkill);
       setRecentExams(Array.isArray(res.data) ? res.data : []);
     } catch { setRecentExams([]); }
-  };
-
-  const loadExercises = async () => {
-    setLoading(true);
-    loadAIReadingExercises();
-    loadAIListeningExercises();
-    loadAIGrammarExercises();
-    loadAIWritingExercises();
-    loadAISpeakingExercises();
-    loadRecentExams();
-    setLoading(false);
   };
 
   const handleSelectAIExercise = (ex: AIReadingPractice) => {
@@ -366,8 +377,8 @@ export default function Practice() {
     setCurrentAISpeaking(null);
     setShowResult(false);
     setResult(null);
-    loadAIReadingExercises();
-    loadAIListeningExercises();
+    void readingInventory.refresh();
+    void listeningInventory.refresh();
     loadAIGrammarExercises();
     loadAIWritingExercises();
     loadAISpeakingExercises();
@@ -659,9 +670,7 @@ export default function Practice() {
         </button>
       </div>
 
-      {loading ? (
-        <div className="loading"><div className="loading-spinner" /></div>
-      ) : practiceMode === 'exam' ? (
+      {practiceMode === 'exam' ? (
         /* ─── Exam mode ─── */
         <div className="exercise-list">
           {!isVip && activeSkill !== 'speaking' ? (
@@ -677,6 +686,15 @@ export default function Practice() {
             ) : (
               <p className="empty-list">No full test available. Generate more speaking exercises.</p>
             )
+          ) : mockInventory?.state === 'loading' ? (
+            <p className="empty-list" role="status">{t('practice.mockLoading')}</p>
+          ) : mockInventory?.state === 'error' ? (
+            <div className="empty-list">
+              <p role="alert">{t('practice.mockUnavailable')}</p>
+              <button type="button" className="btn" onClick={() => { void mockInventory.refresh(); }}>
+                {t('practice.mockRetry')}
+              </button>
+            </div>
           ) : activeSkill === 'reading' ? (
             aiReadingExercises.filter(ex => ex.meta?.module === 'reading_full_test').length > 0 ? (
               aiReadingExercises.filter(ex => ex.meta?.module === 'reading_full_test').map((ex, i) => {
@@ -701,7 +719,7 @@ export default function Practice() {
                 );
               })
             ) : (
-              <p className="empty-list">No full tests available yet. Check back tomorrow.</p>
+              <p className="empty-list">{t('practice.mockEmpty')}</p>
             )
           ) : activeSkill === 'listening' ? (
             aiListeningExercises.filter(ex => ex.meta?.module === 'listening_full_test').length > 0 ? (
@@ -727,7 +745,7 @@ export default function Practice() {
                 );
               })
             ) : (
-              <p className="empty-list">No full tests available yet. Check back tomorrow.</p>
+              <p className="empty-list">{t('practice.mockEmpty')}</p>
             )
           ) : null}
           {/* Recent completed exams */}
@@ -768,7 +786,7 @@ export default function Practice() {
         <>
           {activeSkill === 'reading' && renderExerciseList(
             aiReadingExercises.filter(ex => ex.meta?.module !== 'reading_full_test'),
-            readingLoading, poolEmpty, generatingMore,
+            readingInventory.state === 'loading', poolEmpty, generatingMore,
             handleGenerateMore,
             (ex, i) => (
               <button key={i} className="exercise-item" style={{ borderLeftColor: '#4F46E5' }} onClick={() => handleSelectAIExercise(ex)}>
@@ -786,7 +804,7 @@ export default function Practice() {
           )}
 
           {activeSkill === 'listening' && renderExerciseList(
-            aiListeningExercises.filter(ex => ex.meta?.module !== 'listening_full_test'), listeningLoading, listeningPoolEmpty, listeningGeneratingMore,
+            aiListeningExercises.filter(ex => ex.meta?.module !== 'listening_full_test'), listeningInventory.state === 'loading', listeningPoolEmpty, listeningGeneratingMore,
             handleGenerateMoreListening,
             (ex, i) => (
               <button key={i} className="exercise-item" style={{ borderLeftColor: '#10B981' }} onClick={() => handleSelectAIListening(ex)}>

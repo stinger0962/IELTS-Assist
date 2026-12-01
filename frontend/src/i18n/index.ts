@@ -101,6 +101,10 @@ const resources = {
       },
       practice: {
         title: 'Practice Center',
+        mockLoading: 'Loading full tests…',
+        mockUnavailable: 'Could not load full tests.',
+        mockRetry: 'Retry loading full tests',
+        mockEmpty: 'No full tests available yet. Check back tomorrow.',
         reading: 'Reading Practice',
         listening: 'Listening Practice',
         writing: 'Writing Practice',
@@ -285,6 +289,10 @@ const resources = {
       },
       practice: {
         title: '练习中心',
+        mockLoading: '正在加载完整模考…',
+        mockUnavailable: '暂时无法加载完整模考。',
+        mockRetry: '重新加载完整模考',
+        mockEmpty: '暂无完整模考，请明天再来查看。',
         reading: '阅读练习',
         listening: '听力练习',
         writing: '写作练习',

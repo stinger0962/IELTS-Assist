@@ -81,7 +81,11 @@ Stripe returns to the rehearsal origin and the signed event settles, verify
 both the owned order's **Test order fulfilled** receipt and the server-backed
 **Pass active** display, then open one previously locked seeded full
 mock. A fulfilled receipt alone is not a pass read. If access is unavailable,
-use **Check again** without starting another checkout.
+use **Check again** without starting another checkout. If Practice was already
+open, switch back to that tab without reloading it: the scoped Reading and
+Listening inventory should refresh after access is confirmed. In Exam mode,
+a pending response should show **Loading full tests**, a failed response should
+offer a retry, and only a successful empty read should show no tests.
 
 The offline app-shell fixture also checks a temporary profile outage on the
 Stripe return: the existing receipt stays available and no new checkout starts.
