@@ -13,6 +13,7 @@ export interface CheckoutOrder {
   id: string;
   state: 'pending' | 'fulfilled' | 'refunded' | 'review' | 'expired';
   checkout_url: string | null;
+  can_restart_after_receipt?: boolean;
   test_mode: true;
 }
 export const isOrderId = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);

@@ -111,6 +111,14 @@ replacement orders. Do not enable Stripe's automatic expired-session recovery
 links. A contradictory late payment is flagged in the old order's event audit
 and does not grant access or affect a replacement.
 
+The offline day-31 regression separately covers a paid pass that naturally
+expires while its browser tab remains open. Only an owned receipt that the
+server confirms is eligible for a restart can clear its bound attempt. The old
+receipt stays fulfilled; returning to Practice does not create a new order
+until the learner explicitly chooses checkout again. An active or revoked
+pass, failed status read, and unrelated tab records do not clear the attempt.
+Do not change the clock or a grant on the live site to run this regression.
+
 Set a hard end time for the rehearsal. Before withdrawing it, stop creating
 sessions. In the Stripe sandbox, reconcile only the exact Checkout Session IDs
 created by the rehearsal. Verify test mode and fixture ownership, and expire

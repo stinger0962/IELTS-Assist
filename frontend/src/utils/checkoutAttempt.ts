@@ -58,8 +58,8 @@ export function rememberCheckoutOrder(userId: number, offer: CheckoutOffer, key:
   } catch { /* An unbound browser attempt stays blocked rather than being rotated. */ }
 }
 
-export function clearExpiredCheckoutAttempt(userId: number, orderId: string) {
-  // Call only after the owned API explicitly confirms expiration of this receipt.
+export function clearResolvedCheckoutAttempt(userId: number, orderId: string) {
+  // Call only after the owned API confirms unpaid expiry or eligibility after a fulfilled pass expires.
   // An old receipt must not clear a newer, different, or unresolved tab attempt.
   try {
     const prefix = attemptPrefix(userId);

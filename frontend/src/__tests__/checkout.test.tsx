@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AxiosHeaders } from 'axios';
 import type { AxiosResponse } from 'axios';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import '../i18n';
 import i18n from '../i18n';
 import StudyPassCheckout, { checkoutNavigation } from '../components/StudyPassCheckout';
@@ -354,6 +354,60 @@ describe('Owned checkout return', () => {
     expect(sessionStorage.getItem(otherAccount)).not.toBeNull();
     expect(create).not.toHaveBeenCalled();
   });
+  it('lets a day-31 tab explicitly buy again after reading the old paid receipt', async () => {
+    const storage = deployment.browserStorageKey('ielts:test-checkout:v1:11:') +
+      encodeURIComponent('test-pass|1200|USD|10|30');
+    const original = { key: id, createdAt: Date.now() - 31 * CHECKOUT_ATTEMPT_TTL_MS, orderId: id };
+    sessionStorage.setItem(storage, JSON.stringify(original));
+    vi.spyOn(checkoutAPI, 'current').mockResolvedValue(response({ id, test_mode: true, attempt_matched: true }));
+    vi.spyOn(checkoutAPI, 'status')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(response({ ...order, state: 'fulfilled', checkout_url: null, can_restart_after_receipt: true }));
+    vi.mocked(api.get).mockResolvedValue(response({ ...pass, status: 'none', full_mock_access: false }));
+    const newId = '2cc2ab9b-dd41-4c33-aaa1-f1ba2e9c8bb1';
+    const create = vi.spyOn(checkoutAPI, 'create').mockResolvedValue(response({ ...order, id: newId }));
+    const practice = render(<StudyPassCheckout />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Find existing test order' }));
+    const receiptPath = '/checkout/return?order_id=' + id;
+    await waitFor(() => expect(checkoutNavigation.assign).toHaveBeenCalledWith(receiptPath));
+    practice.unmount();
+    render(<MemoryRouter initialEntries={[receiptPath]}><Routes>
+      <Route path="/checkout/return" element={<CheckoutReturn />} />
+      <Route path="/practice" element={<StudyPassCheckout />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole('alert');
+    expect(JSON.parse(sessionStorage.getItem(storage)!)).toEqual(original);
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByText('Test order fulfilled.')).toBeInTheDocument();
+    expect(sessionStorage.getItem(storage)).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: 'Return to Practice to review the offer' }));
+    const button = await screen.findByRole('button', { name: 'Open Stripe test checkout' });
+    expect(create).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(checkoutNavigation.assign).toHaveBeenCalledWith(order.checkout_url));
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0]).not.toBe(original.key);
+    expect(JSON.parse(sessionStorage.getItem(storage)!).orderId).toBe(newId);
+  });
+
+  it.each([false, true])('preserves unrelated attempts and requires explicit receipt eligibility (%s)', async eligible => {
+    const prefix = deployment.browserStorageKey('ielts:test-checkout:v1:11:');
+    sessionStorage.setItem(prefix + 'bound', JSON.stringify({ key: id, createdAt: 10, orderId: id }));
+    sessionStorage.setItem(prefix + 'newer', JSON.stringify({ key: id, createdAt: 20, orderId: 'different-order' }));
+    sessionStorage.setItem(prefix + 'unbound', JSON.stringify({ key: id, createdAt: 30 }));
+    vi.spyOn(checkoutAPI, 'status').mockResolvedValue(response({
+      ...order, state: 'fulfilled', checkout_url: null, can_restart_after_receipt: eligible,
+    }));
+    const create = vi.spyOn(checkoutAPI, 'create');
+    render(<MemoryRouter initialEntries={['/checkout/return?order_id=' + id]}><CheckoutReturn /></MemoryRouter>);
+    expect(await screen.findByText('Test order fulfilled.')).toBeInTheDocument();
+    expect(sessionStorage.getItem(prefix + 'bound') === null).toBe(eligible);
+    expect(sessionStorage.getItem(prefix + 'newer')).not.toBeNull();
+    expect(sessionStorage.getItem(prefix + 'unbound')).not.toBeNull();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('cancel displays closed and relies on real order status, never grants', async () => {
     vi.spyOn(checkoutAPI, 'status').mockResolvedValue(response(order));
     const create = vi.spyOn(checkoutAPI, 'create');

@@ -142,6 +142,25 @@ def checkout_status(db: Session, user_id: int, order_id: str):
     return order
 
 
+def _slot_has_naturally_expired(db, order, now):
+    if order.state != "fulfilled" or order.grant_id is None:
+        return False
+    grant = db.get(StudyPassGrant, order.grant_id)
+    return (grant is not None and grant.user_id == order.owner_id and grant.kind == "pass"
+            and grant.expires_at is not None and grant.expires_at <= now
+            and grant.revoked_at is None)
+
+
+def can_restart_after_receipt(db: Session, user: User, order: CheckoutOrder,
+                              offer: Offer, scope: GatewayScope) -> bool:
+    """Read-only hint for the exact owned receipt. Creation repeats checks under lock."""
+    now = datetime.utcnow()
+    return (order.owner_id == user.id and order.active_owner_id == user.id
+            and _matches_scope(order, scope) and _matches_offer(order, offer)
+            and user.role != "vip" and _slot_has_naturally_expired(db, order, now)
+            and not _active_pass(db, user.id, now))
+
+
 def current_checkout_id(db: Session, user_id: int, scope: GatewayScope) -> str | None:
     """Read the owned slot or most recent expired receipt, without provider I/O."""
     _scope(scope)
@@ -205,9 +224,7 @@ def start_checkout(db: Session, user_id: int, idempotency_key: str,
             if previous:
                 # Fulfilled, expired entitlements can free a reserved slot here.
                 # Unpaid Checkout expiry releases its slot only via verified proof.
-                grant = db.get(StudyPassGrant, previous.grant_id) if previous.grant_id else None
-                if (previous.state == "fulfilled" and grant is not None
-                        and grant.expires_at <= now and grant.revoked_at is None):
+                if _slot_has_naturally_expired(db, previous, now):
                     previous.active_owner_id = None
                     db.flush()
                 else:

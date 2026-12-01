@@ -406,3 +406,46 @@ def test_signed_expiry_releases_only_exact_unpaid_order(
         ]
         assert len(created_sessions) == 2
         assert test_db.query(StudyPassGrant).count() == 0
+
+
+@pytest.mark.parametrize('case', ['active', 'natural_expiry', 'revoked', 'other_active', 'vip'])
+def test_receipt_restart_hint_only_after_natural_expiry(client, auth_token, test_db, sandbox, case):
+    from datetime import datetime, timedelta
+
+    oid = order(client, auth_token).json()['id']
+    sandbox.snapshot = payment_for(test_db, oid)
+    assert client.post('/api/checkout/webhook', content=b'fixture',
+                       headers={'Stripe-Signature': 'fixture-proof'}).status_code == 200
+    test_db.expire_all()
+    grant = test_db.query(StudyPassGrant).one()
+    now = datetime.utcnow()
+    if case != 'active':
+        grant.starts_at = now - timedelta(days=31)
+        grant.expires_at = now - timedelta(days=1)
+    if case == 'revoked':
+        grant.revoked_at = now
+    if case == 'vip':
+        test_db.get(User, grant.user_id).role = 'vip'
+    if case == 'other_active':
+        test_db.add(StudyPassGrant(user_id=grant.user_id, source_key='other-pass', kind='pass',
+                                   starts_at=now - timedelta(days=1), expires_at=now + timedelta(days=29),
+                                   reviews_granted=5, reviews_remaining=5))
+    test_db.commit()
+    path = f'/api/checkout/orders/{oid}'
+    receipt = client.get(path, headers=auth(auth_token))
+    assert receipt.status_code == 200
+    assert receipt.headers['Cache-Control'] == 'private, no-store'
+    assert receipt.json()['state'] == 'fulfilled'
+    assert receipt.json().get('can_restart_after_receipt') is (True if case == 'natural_expiry' else None)
+    assert len(sandbox.calls) == 1
+    assert order(client, auth_token).json()['id'] == oid
+    fresh = order(client, auth_token, key='explicit-second-order')
+    if case != 'natural_expiry':
+        assert fresh.status_code == 409
+        assert len(sandbox.calls) == 1
+    else:
+        assert fresh.status_code == 200 and fresh.json()['id'] != oid
+        assert order(client, auth_token, key='explicit-second-order').json()['id'] == fresh.json()['id']
+        assert client.get(path, headers=auth(auth_token)).json()['state'] == 'fulfilled'
+        assert 'can_restart_after_receipt' not in client.get(path, headers=auth(auth_token)).json()
+        assert len(sandbox.calls) == 2

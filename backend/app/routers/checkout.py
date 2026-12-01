@@ -13,7 +13,8 @@ from app.models.models import User
 from app.same_origin_route import ORIGIN as REHEARSAL_ORIGIN, PREFIX as REHEARSAL_PREFIX
 from app.services.auth import get_current_user
 from app.services.checkout import (
-    Offer, checkout_attempt_id, checkout_status, current_checkout_id, process_notification, start_checkout,
+    Offer, can_restart_after_receipt, checkout_attempt_id, checkout_status, current_checkout_id,
+    process_notification, start_checkout,
 )
 from app.services.stripe_test import StripeTestAdapter, UnsupportedStripeEvent
 
@@ -145,9 +146,15 @@ def get_current_order(request: Request, response: Response, db: Session = Depend
 
 
 @router.get('/orders/{order_id}')
-def get_order(order_id: str, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    _required_sandbox(request)
-    return _public_order(checkout_status(db, user.id, order_id))
+def get_order(order_id: str, request: Request, response: Response,
+              db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    offer, adapter = _required_sandbox(request)
+    receipt = checkout_status(db, user.id, order_id)
+    body = _public_order(receipt)
+    response.headers['Cache-Control'] = 'private, no-store'
+    if can_restart_after_receipt(db, user, receipt, offer, adapter.scope):
+        body['can_restart_after_receipt'] = True
+    return body
 
 
 @router.post('/webhook')

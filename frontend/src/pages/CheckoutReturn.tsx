@@ -7,7 +7,7 @@ import { useAppStore } from '../store';
 import { useStudyPass } from '../hooks/useStudyPass';
 import { checkoutNavigation } from '../components/StudyPassCheckout';
 import StudyPassPanel from '../components/StudyPassPanel';
-import { clearExpiredCheckoutAttempt } from '../utils/checkoutAttempt';
+import { clearResolvedCheckoutAttempt } from '../utils/checkoutAttempt';
 
 export default function CheckoutReturn() {
   const { t } = useTranslation();
@@ -25,6 +25,8 @@ export default function CheckoutReturn() {
   const inFlight = useRef(false);
   const terminal = useRef(false);
   const order = result?.token === token && result.order.id === orderId ? result.order : null;
+  const canReviewOffer = order?.state === 'expired' ||
+    (order?.state === 'fulfilled' && order.can_restart_after_receipt === true);
   const check = useCallback(async () => {
     if (!token || !isOrderId(orderId) || inFlight.current) return;
     const request = generation.current;
@@ -37,7 +39,11 @@ export default function CheckoutReturn() {
       if (!isCheckoutOrder(data) || data.id !== orderId) throw new Error('Invalid order');
       setResult({ token, order: data });
       terminal.current = data.state !== 'pending';
-      if (data.state === 'expired' && userId !== undefined) clearExpiredCheckoutAttempt(userId, data.id);
+      const mayRetry = data.state === 'expired' || (data.state === 'fulfilled' && data.can_restart_after_receipt === true);
+      if (mayRetry && userId !== undefined && useAppStore.getState().token === token &&
+          useAppStore.getState().user?.id === userId) {
+        clearResolvedCheckoutAttempt(userId, data.id);
+      }
       if (data.state === 'fulfilled') void refresh();
     } catch {
       if (request === generation.current) { setError(true); setResult(null); }
@@ -88,7 +94,7 @@ export default function CheckoutReturn() {
                 : <StudyPassPanel status={pass} showPurchase={false} />
         )}
       </>}
-      <p><Link to="/practice">{t(order?.state === 'expired' ? 'checkout.reviewOffer' : 'checkout.back')}</Link></p>
+      <p><Link to="/practice">{t(canReviewOffer ? 'checkout.reviewOffer' : 'checkout.back')}</Link></p>
     </section>
   );
 }
