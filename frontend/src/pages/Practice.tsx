@@ -5,7 +5,7 @@ import { BookOpen, Headphones, Pen, MessageCircle, Sparkles, RefreshCw, ChevronL
 import { practiceAPI, progressAPI } from '../api';
 import type {
   AIReadingPractice, AIListeningPractice, AIGrammarPractice,
-  AIWritingPractice, AISpeakingPractice,
+  AIWritingPractice, AISpeakingPractice, ReadingExamResult,
 } from '../types';
 import AIReadingExerciseView from '../components/practice/AIReadingView';
 import AIListeningExerciseView from '../components/practice/AIListeningView';
@@ -94,6 +94,27 @@ function useDailyMockInventory<T>(
   return { state: read?.scope === scope ? read.state : 'loading', refresh } as const;
 }
 
+interface SavedMock {
+  practice_id: number;
+  topic: string | null;
+  submitted_at: string;
+  score: number;
+  correct_count: number;
+  total_questions: number;
+  exercise: { meta: { module: string }; sections: unknown[] };
+  user_answers: { section_number: number; answers: Record<string, string> }[];
+  result: ReadingExamResult;
+}
+
+function isSavedMock(value: unknown, skill: string): value is SavedMock {
+  const row = value as Partial<SavedMock> | null;
+  return !!row && Number.isInteger(row.practice_id) && typeof row.submitted_at === 'string' && !Number.isNaN(Date.parse(row.submitted_at)) &&
+    (row.topic === null || typeof row.topic === 'string') && Number.isFinite(row.score) && Number.isFinite(row.correct_count) && Number.isFinite(row.total_questions) &&
+    row.exercise?.meta?.module === skill + '_full_test' && Array.isArray(row.exercise.sections) &&
+    Array.isArray(row.user_answers) && !!row.result?.overall && Array.isArray(row.result.sections) &&
+    Array.isArray(row.result.question_types);
+}
+
 // ─── Main Practice Page ──────────────────────────────────────────────────────
 
 export default function Practice() {
@@ -110,8 +131,9 @@ export default function Practice() {
   const [currentAIExercise, setCurrentAIExercise] = useState<AIReadingPractice | null>(null);
   const [generatingMore, setGeneratingMore] = useState(false);
   const [poolEmpty, setPoolEmpty] = useState(false);
-  const [recentExams, setRecentExams] = useState<any[]>([]);
-  const [reviewExam, setReviewExam] = useState<any>(null);
+  const [history, setHistory] = useState<{ scope: object; exams: SavedMock[] }>();
+  const [review, setReview] = useState<{ scope: object; exam: SavedMock }>();
+  const historyRequest = useRef(0);
 
   const [aiListeningExercises, setAIListeningExercises] = useState<AIListeningPractice[]>([]);
   const [currentAIListening, setCurrentAIListening] = useState<AIListeningPractice | null>(null);
@@ -191,8 +213,29 @@ export default function Practice() {
     loadInsights();
   }, [activeSkill]);
 
-  // Reload recent exams when active skill changes
-  useEffect(() => { loadRecentExams(); }, [activeSkill]);
+  const userId = user?.id;
+  const historyScope = useMemo(() => ({ token, userId, skill: activeSkill }), [token, userId, activeSkill]);
+  const recentExams = history?.scope === historyScope ? history.exams : [];
+  const reviewExam = review?.scope === historyScope ? review.exam : null;
+
+  // Saved results belong to the learner, not their current full mock entitlement.
+  const loadRecentExams = useCallback(async () => {
+    const { token, userId, skill } = historyScope;
+    if (!token || userId === undefined || (skill !== 'reading' && skill !== 'listening')) return;
+    const id = ++historyRequest.current;
+    try {
+      const { data } = await practiceAPI.getRecentExams(skill);
+      const current = useAppStore.getState();
+      if (id !== historyRequest.current || current.token !== token || current.user?.id !== userId) return;
+      setHistory({ scope: historyScope, exams: Array.isArray(data) ? data.filter(row => isSavedMock(row, skill)) : [] });
+    } catch {
+      if (id === historyRequest.current) setHistory({ scope: historyScope, exams: [] });
+    }
+  }, [historyScope]);
+  useEffect(() => {
+    void loadRecentExams();
+    return () => { ++historyRequest.current; };
+  }, [loadRecentExams]);
 
   const loadAIGrammarExercises = async () => {
     setGrammarLoading(true);
@@ -234,13 +277,6 @@ export default function Practice() {
     } finally {
       setSpeakingLoading(false);
     }
-  };
-
-  const loadRecentExams = async () => {
-    try {
-      const res = await practiceAPI.getRecentExams(activeSkill);
-      setRecentExams(Array.isArray(res.data) ? res.data : []);
-    } catch { setRecentExams([]); }
   };
 
   const handleSelectAIExercise = (ex: AIReadingPractice) => {
@@ -433,7 +469,7 @@ export default function Practice() {
       <div className="practice">
         <ReviewComponent
           exercise={reviewExam.exercise}
-          onBack={() => setReviewExam(null)}
+          onBack={() => setReview(undefined)}
           initialResult={reviewExam.result}
           initialAnswers={reviewExam.user_answers}
         />
@@ -673,7 +709,16 @@ export default function Practice() {
       {practiceMode === 'exam' ? (
         /* ─── Exam mode ─── */
         <div className="exercise-list">
-          {!isVip && activeSkill !== 'speaking' ? (
+          {!isVip && mockInventory && token && !accessResolved ? (
+            <p className="empty-list" role="status">{t('practice.mockAccessChecking')}</p>
+          ) : !isVip && mockInventory && token && passRead === 'unavailable' ? (
+            <div className="empty-list">
+              <p role="alert">{t('practice.mockAccessUnavailable')}</p>
+              <button type="button" className="btn" onClick={() => { void refreshStudyPass(); }}>
+                {t('practice.mockAccessRetry')}
+              </button>
+            </div>
+          ) : !isVip && activeSkill !== 'speaking' ? (
             <VipGate skillName={activeTab.label} />
           ) : activeSkill === 'speaking' ? (
             aiSpeakingExercises.filter(ex => ex.meta.module === 'speaking_full_test').length > 0 ? (
@@ -749,16 +794,16 @@ export default function Practice() {
             )
           ) : null}
           {/* Recent completed exams */}
-          {(activeSkill === 'reading' || activeSkill === 'listening') && isVip && recentExams.length > 0 && (
+          {recentExams.length > 0 && (
             <div className="recent-exams">
-              <h4 className="recent-exams-title">Recent Exams</h4>
-              {recentExams.map((exam: any, i: number) => {
+              <h4 className="recent-exams-title">{t('practice.recentExams')}</h4>
+              {recentExams.map(exam => {
                 const topics = (exam.topic || '').replace('Full Reading Test — ', '').replace('Full Listening Test — ', '').split(', ');
                 const pct = exam.total_questions > 0 ? Math.round(exam.correct_count / exam.total_questions * 100) : 0;
                 const date = new Date(exam.submitted_at);
                 const dateStr = `${date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
                 return (
-                  <button key={i} className="recent-exam-card" onClick={() => setReviewExam(exam)}>
+                  <button key={exam.practice_id} className="recent-exam-card" onClick={() => setReview({ scope: historyScope, exam })}>
                     <div className="rec-band" style={{ color: exam.score >= 7 ? '#10B981' : exam.score >= 6 ? '#F59E0B' : '#EF4444' }}>
                       {exam.score}
                     </div>

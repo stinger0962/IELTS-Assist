@@ -112,3 +112,105 @@ describe('Study Pass mock inventory on actual Practice', () => {
     expect(get.mock.calls.filter(([url]) => url === '/generate/daily-listening')).toHaveLength(1);
   });
 });
+
+function saved(skill: 'reading' | 'listening', topic: string) {
+  const exercise = skill === 'reading' ? reading : listening;
+  return {
+    practice_id: exercise.practice_db_id, topic, submitted_at: '2026-11-30T17:00:00Z',
+    score: 7, correct_count: 31, total_questions: 40, exercise,
+    user_answers: [{ section_number: 1, answers: { q_0_0: 'fixture-answer' } }],
+    result: {
+      overall: { correct: 31, total: 40, band: 7 }, sections: [],
+      question_types: [], time_taken_seconds: 980,
+    },
+  };
+}
+
+describe('Saved results survive Study Pass access changes', () => {
+  it.each([['reading', 'expired'], ['listening', 'none']] as const)(
+    'reopens a saved %s result when current access is %s without starting or submitting a new exam',
+    async (skill, status) => {
+      vi.spyOn(api, 'get').mockImplementation(async path => {
+        if (path === '/study-pass') return reply({ ...locked, status });
+        if (path === '/generate/recent-exams?skill=' + skill) return reply([
+          saved(skill, 'Owned completed exam'),
+          { ...saved(skill, 'Incomplete history payload'), result: null },
+        ]);
+        return reply({ practices: [] });
+      });
+      openExam(skill);
+      const owned = await screen.findByRole('button', { name: /Owned completed exam/ });
+      expect(await screen.findByText(/full-length IELTS exam simulations are a VIP feature/i)).toBeVisible();
+      expect(screen.queryByText('Start Exam →')).not.toBeInTheDocument();
+      expect(screen.queryByText('Incomplete history payload')).not.toBeInTheDocument();
+      await act(async () => fireEvent.click(owned));
+      expect(screen.getByText('Overall Band')).toBeVisible();
+      expect(screen.getByText('31 / 40 correct')).toBeVisible();
+      expect(screen.queryByRole('button', { name: /Start Exam|Submit Exam/ })).not.toBeInTheDocument();
+      expect(api.post).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: /Back to Practice/ }));
+      expect(screen.getByRole('button', { name: /Owned completed exam/ })).toBeVisible();
+    },
+  );
+
+  it('never renders late history for the wrong skill or signed-in learner, and closes an old review on logout', async () => {
+    const oldReading = deferred();
+    const oldListening = deferred();
+    vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/study-pass') return reply(locked);
+      if (path === '/generate/recent-exams?skill=reading') return oldReading.pending;
+      if (path === '/generate/recent-exams?skill=listening') {
+        return useAppStore.getState().user?.id === 11 ? oldListening.pending : reply([saved('listening', 'New learner exam')]);
+      }
+      return reply({ practices: [] });
+    });
+    openExam();
+    fireEvent.click(screen.getByRole('button', { name: 'Listening Practice' }));
+    await act(async () => oldReading.resolve(reply([saved('reading', 'Wrong skill exam')])));
+    expect(screen.queryByText('Wrong skill exam')).not.toBeInTheDocument();
+    act(() => {
+      const user = useAppStore.getState().user!;
+      useAppStore.setState({ token: 'other-learner-token', user: { ...user, id: 22 } });
+    });
+    const current = await screen.findByRole('button', { name: /New learner exam/ });
+    await act(async () => oldListening.resolve(reply([saved('listening', 'Previous learner exam')])));
+    expect(screen.queryByText('Previous learner exam')).not.toBeInTheDocument();
+    expect(current).toBeVisible();
+    await act(async () => fireEvent.click(current));
+    expect(screen.getByText('Overall Band')).toBeVisible();
+    act(() => useAppStore.setState({ token: null, user: null }));
+    expect(screen.queryByText('Overall Band')).not.toBeInTheDocument();
+    expect(screen.queryByText('New learner exam')).not.toBeInTheDocument();
+  });
+
+  it('distinguishes an unverified pass from a confirmed lock and keeps saved work available', async () => {
+    let fail = false;
+    const initial = deferred();
+    let calls = 0;
+    vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/study-pass') {
+        if (calls++ === 0) return initial.pending;
+        if (fail) throw new Error('Temporary service failure');
+        return reply(locked);
+      }
+      if (path === '/generate/daily-reading') return reply({ practices: [reading] });
+      if (path === '/generate/recent-exams?skill=reading') return reply([saved('reading', 'Owned exam during outage')]);
+      return reply({ practices: [] });
+    });
+    openExam();
+    expect(screen.getByText('Checking your full test access…')).toBeVisible();
+    expect(screen.queryByText(/full-length IELTS exam simulations are a VIP feature/i)).not.toBeInTheDocument();
+    await act(async () => initial.resolve(reply(active)));
+    expect(await screen.findByText(/Seeded Reading fixture/)).toBeVisible();
+    fail = true;
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(await screen.findByText('Could not verify your full test access.')).toBeVisible();
+    expect(screen.queryByText('Start Exam →')).not.toBeInTheDocument();
+    expect(screen.queryByText(/full-length IELTS exam simulations are a VIP feature/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Owned exam during outage/ })).toBeVisible();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Check full test access again' }));
+    expect(await screen.findByText(/full-length IELTS exam simulations are a VIP feature/i)).toBeVisible();
+    expect(screen.getByRole('button', { name: /Owned exam during outage/ })).toBeVisible();
+  });
+});

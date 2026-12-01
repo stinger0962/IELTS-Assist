@@ -86,6 +86,11 @@ open, switch back to that tab without reloading it: the scoped Reading and
 Listening inventory should refresh after access is confirmed. In Exam mode,
 a pending response should show **Loading full tests**, a failed response should
 offer a retry, and only a successful empty read should show no tests.
+The offline history check covers expired and refund-revoked access: new mocks
+remain locked, but the learner can still reopen their own completed Reading
+and Listening results from Recent Exams without starting or submitting another
+attempt. If entitlement verification fails, retry the check before deciding
+whether the learner has access; their saved results remain available.
 
 The offline app-shell fixture also checks a temporary profile outage on the
 Stripe return: the existing receipt stays available and no new checkout starts.

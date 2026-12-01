@@ -102,6 +102,10 @@ const resources = {
       practice: {
         title: 'Practice Center',
         mockLoading: 'Loading full tests…',
+        mockAccessChecking: 'Checking your full test access…',
+        mockAccessUnavailable: 'Could not verify your full test access.',
+        mockAccessRetry: 'Check full test access again',
+        recentExams: 'Recent Exams',
         mockUnavailable: 'Could not load full tests.',
         mockRetry: 'Retry loading full tests',
         mockEmpty: 'No full tests available yet. Check back tomorrow.',
@@ -290,6 +294,10 @@ const resources = {
       practice: {
         title: '练习中心',
         mockLoading: '正在加载完整模考…',
+        mockAccessChecking: '正在验证完整模考权限…',
+        mockAccessUnavailable: '暂时无法验证完整模考权限。',
+        mockAccessRetry: '重新验证完整模考权限',
+        recentExams: '最近的模考',
         mockUnavailable: '暂时无法加载完整模考。',
         mockRetry: '重新加载完整模考',
         mockEmpty: '暂无完整模考，请明天再来查看。',
