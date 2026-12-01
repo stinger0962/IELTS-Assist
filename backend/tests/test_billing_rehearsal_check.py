@@ -42,9 +42,43 @@ def loopback_fixture(public, path, host=check.HOST):
                  "content-type": sorted(check.MIME[Path(name).suffix])[0]}, FILES[name]
 
 
-def test_confirm_manifest_matched_loopback_and_anonymous_denial():
+def allowed_fixture(public, path):
+    assert public
+    if path == "/" or path == "/api/health":
+        return public_fixture(public, path)
+    return loopback_fixture(False, path)
+
+
+def test_confirm_manifest_matched_loopback_allowed_https_and_anonymous_denial():
     check.check_public(MANIFEST, public_fixture)
     check.check_loopback(MANIFEST, loopback_fixture)
+    check.check_allowed(MANIFEST, allowed_fixture)
+
+
+@pytest.mark.parametrize("path,response,error", [
+    ("/", (200, HOME[1], FILES["index.html"]), "Ordinary home unexpectedly serves"),
+    (check.HEALTH, HOME, "Allowed HTTPS billing health"),
+    (check.HEALTH, (401, {}, b""), "Allowed HTTPS billing health"),
+    (P + "assets/x.js", (200, {"content-type": "application/javascript",
+                             "cache-control": "private, no-store"}, b"// wrong build"),
+     "not the expected namespaced build"),
+    (P + "checkout/return", (200, {"content-type": "text/html",
+                                  "cache-control": "private, no-store",
+                                  "set-cookie": "unexpected=value"}, FILES["index.html"]),
+     "returned a cookie"),
+    (P + "checkout/cancel", (200, {"content-type": "text/html",
+                                  "cache-control": "public, no-store"}, FILES["index.html"]),
+     "missing private"),
+    (check.HEALTH, (200, dict(JSON[1], age="1"), JSON[2]), "positive cache age"),
+    (check.HEALTH, (200, dict(JSON[1], **{"cf-cache-status": "HIT"}), JSON[2]), "cached response"),
+    (P + "practice", (302, {"location": "/"}, b""), "not the expected namespaced build"),
+])
+def test_allowed_https_fails_closed_on_incorrect_route_or_artifact(path, response, error):
+    def fetch(public, uri):
+        assert public
+        return response if uri == path else allowed_fixture(public, uri)
+    with pytest.raises(check.CheckError, match=error):
+        check.check_allowed(MANIFEST, fetch)
 
 
 @pytest.mark.parametrize("path,response,error", [
@@ -80,6 +114,8 @@ def test_rejects_ordinary_bundle_before_network():
         pytest.fail("network not allowed without a valid manifest")
     with pytest.raises(check.CheckError, match="verified same-origin"):
         check.check_public(dict(MANIFEST, api_base="/api"), fetch)
+    with pytest.raises(check.CheckError, match="verified same-origin"):
+        check.check_allowed(dict(MANIFEST, api_base="/api"), fetch)
 
     with pytest.raises(check.CheckError, match="required frontend digests"):
         check.check_loopback(dict(MANIFEST, files={}), fetch)

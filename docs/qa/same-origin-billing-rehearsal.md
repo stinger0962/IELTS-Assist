@@ -62,8 +62,15 @@ health. From an unapproved network run
 This refuses redirects and identifies a misleading HTTP 200 ordinary homepage
 fallback. From the rehearsal host, use `--loopback-only` instead to check the
 exact bundle hashes for the loopback UI and assets, healthy JSON, no cookies or
-caching, and rejection of the wrong Host and root. These checks do not prove
-the authorized TLS route or Stripe works.
+caching, and rejection of the wrong Host and root. If the approved operator
+network can access the test path without sending credentials, run the same
+command with `--allowed-only` from that network. It checks the bundle hashes
+for Practice, return, cancel and the assets over the real HTTPS site, plus
+the rehearsal health endpoint and the ordinary home and API. If the edge
+requires an authenticated browser session, check there instead; the command
+doesn't accept passwords, tokens or cookies. Do not change the gate to make
+the command pass. A successful allowed check is not a substitute for the
+separate denied-source check or a completed Stripe checkout.
 
 Confirm public webhook reachability without successful execution. Then
 enable only this isolated runtime, confirm the pre-created Stripe Price, and
