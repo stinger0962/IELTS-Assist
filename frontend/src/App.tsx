@@ -44,7 +44,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   const { i18n } = useTranslation();
-  const { theme, language, token, setAuth, logout } = useAppStore();
+  const { theme, language, token } = useAppStore();
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -55,19 +55,32 @@ export default function App() {
   }, [language, i18n]);
 
   useEffect(() => {
-    // Check auth on mount
-    const initAuth = async () => {
-      if (token) {
-        try {
-          const res = await authAPI.me();
-          setAuth(token, res.data);
-        } catch {
-          logout();
+    if (!token || useAppStore.getState().user) return;
+    const controller = new AbortController();
+    let inFlight = false;
+    const hydrate = async () => {
+      const current = useAppStore.getState();
+      if (inFlight || controller.signal.aborted || current.token !== token || current.user) return;
+      inFlight = true;
+      try {
+        const { data } = await authAPI.me(token, controller.signal);
+        if (!controller.signal.aborted && useAppStore.getState().token === token) {
+          useAppStore.getState().setAuth(token, data);
         }
+      } catch {
+        // A current-token 401 ends the session in the API client. A temporary
+        // failure leaves the token in place and can be retried on focus.
+      } finally {
+        inFlight = false;
       }
     };
-    initAuth();
-  }, []);
+    void hydrate();
+    window.addEventListener('focus', hydrate);
+    return () => {
+      window.removeEventListener('focus', hydrate);
+      controller.abort();
+    };
+  }, [token]);
 
   return (
     <BrowserRouter basename={APP_BASE}>

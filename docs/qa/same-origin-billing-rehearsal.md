@@ -83,6 +83,11 @@ both the owned order's **Test order fulfilled** receipt and the server-backed
 mock. A fulfilled receipt alone is not a pass read. If access is unavailable,
 use **Check again** without starting another checkout.
 
+The offline app-shell fixture also checks a temporary profile outage on the
+Stripe return: the existing receipt stays available and no new checkout starts.
+An actually expired sign-in must ask the learner to sign in and return to that
+same receipt, not back to the offer.
+
 Use a second tab on the
 same sandbox learner to check recovery: an order conflict offers **Find existing
 test order**, which opens the owned status page in the rehearsal namespace. It

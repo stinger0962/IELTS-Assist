@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
-import axios from 'axios'
+import axios, { AxiosError } from 'axios'
+import type { InternalAxiosRequestConfig } from 'axios'
 import { api, authAPI } from '../api'
 import { useAppStore } from '../store'
 
@@ -73,49 +74,47 @@ describe('authAPI.login request format', () => {
   })
 })
 
-describe('authAPI.me token parameter', () => {
-  it('should be a function that accepts an optional token argument', () => {
-    // me(token) passes the token directly in the request header,
-    // bypassing the Zustand interceptor — used right after login/register
-    // before the store is reliably updated.
-    // me() falls back to the interceptor — used by App.tsx initAuth.
-    expect(typeof authAPI.me).toBe('function')
-    // me accepts 0 or 1 arguments (optional token)
-    expect(authAPI.me.length).toBeLessThanOrEqual(1)
-  })
-})
+describe('Session-bound authentication requests', () => {
+  const originalAdapter = api.defaults.adapter
+  const ok = (config: InternalAxiosRequestConfig) =>
+    ({ config, data: {}, headers: {}, status: 200, statusText: 'OK' })
 
-describe('Response interceptor logout guard', () => {
   beforeEach(() => {
-    useAppStore.setState({ token: null, user: null })
+    useAppStore.getState().logout()
   })
 
-  it('should not clear token when user is null (login/register flow)', () => {
-    // This guards against a race condition: if App.tsx initAuth me() returns
-    // 401 concurrently with the register flow setting a new token, the
-    // interceptor must NOT call logout() and clear the new token.
-    useAppStore.setState({ token: 'new-token', user: null })
-
-    // Replicate the interceptor guard logic
-    const { user } = useAppStore.getState()
-    if (user !== null) {
-      useAppStore.getState().logout()
-    }
-
-    expect(useAppStore.getState().token).toBe('new-token')
+  afterEach(() => {
+    api.defaults.adapter = originalAdapter
+    useAppStore.getState().logout()
   })
 
-  it('should clear token when user is set (authenticated session expired)', () => {
-    const mockUser = { id: 1, email: 'a@b.com', username: 'u' } as any
-    useAppStore.getState().setAuth('valid-token', mockUser)
+  it('preserves an explicit login token and signal rather than overwriting them from the store', async () => {
+    const request = vi.fn(async (config: InternalAxiosRequestConfig) => ok(config))
+    api.defaults.adapter = request
+    useAppStore.getState().setToken('previous-token')
+    const signal = new AbortController().signal
+    await authAPI.me('login-token', signal)
+    const [config] = request.mock.calls[0]
+    expect(config.headers.get('Authorization')).toBe('Bearer login-token')
+    expect(config.signal).toBe(signal)
+  })
 
-    // Replicate the interceptor guard logic
-    const { user } = useAppStore.getState()
-    if (user !== null) {
-      useAppStore.getState().logout()
+  it.each([
+    ['401 for stored token, profile still unknown', 'current', undefined, 401, null],
+    ['401 for another token', 'current', 'stale', 401, 'current'],
+    ['unauthenticated 401', null, undefined, 401, null],
+    ['503 for stored token', 'current', undefined, 503, 'current'],
+    ['network failure for stored token', 'current', undefined, undefined, 'current'],
+  ] as const)('%s', async (_, stored, explicit, status, retained) => {
+    if (stored) useAppStore.getState().setToken(stored)
+    api.defaults.adapter = async config => {
+      expect(config.headers.get('Authorization')).toBe(
+        explicit || stored ? `Bearer ${explicit ?? stored}` : undefined,
+      )
+      throw new AxiosError('fixture', 'FIXTURE', config, undefined,
+        status ? { ...ok(config), status } : undefined)
     }
-
-    expect(useAppStore.getState().token).toBeNull()
-    expect(useAppStore.getState().user).toBeNull()
+    await expect(authAPI.me(explicit)).rejects.toThrow('fixture')
+    expect(useAppStore.getState().token).toBe(retained)
   })
 })
