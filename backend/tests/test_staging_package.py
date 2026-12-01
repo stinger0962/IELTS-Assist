@@ -159,6 +159,7 @@ def test_same_origin_bundle_selects_fixed_build_mode_and_launcher(tmp_path, monk
             "backend/app/same_origin_sandbox.py": "# guarded launcher",
             packaging.BILLING_RUNBOOK: "# rehearsal runbook",
             packaging.BILLING_SEED: "# explicit synthetic seed",
+            packaging.BILLING_PROVIDER_CHECK: "# read-only provider preflight",
             packaging.BILLING_CHECK: "# read-only probe",
             "frontend/package.json": "{}",
         }.items():
@@ -190,6 +191,7 @@ def test_same_origin_bundle_selects_fixed_build_mode_and_launcher(tmp_path, monk
         assert manifest["source_revision"] == "b" * 40
         assert "BILLING-TEST-README.md" in archive.getnames()
         assert archive.extractfile(packaging.BILLING_SEED).read() == b"# explicit synthetic seed"
+        assert archive.extractfile(packaging.BILLING_PROVIDER_CHECK).read() == b"# read-only provider preflight"
         assert archive.extractfile(packaging.BILLING_CHECK).read() == b"# read-only probe"
         assert "STAGING-README.md" not in archive.getnames()
         for name, digest in manifest["files"].items():

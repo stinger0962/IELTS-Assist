@@ -59,7 +59,7 @@ def _validate(settings, env, make_url, *, seed_only=False):
             raise StagingPreflightError("Same-host sandbox requires test-only Stripe settings")
     if settings.STUDY_PASS_ENABLED and (settings.STRIPE_TEST_AMOUNT_MINOR != 1900
             or settings.STRIPE_TEST_CURRENCY != "USD" or settings.STRIPE_TEST_WRITING_REVIEWS != 5
-            or not settings.STRIPE_TEST_OFFER_SKU):
+            or not 1 <= len(settings.STRIPE_TEST_OFFER_SKU) <= 100):
         raise StagingPreflightError("Same-host sandbox requires the fixed USD19 test offer")
 
 
@@ -124,8 +124,8 @@ def _build_app(api, dist):
     return edge
 
 
-def _create_app(*, seed_only=False):
-    """Validate the dedicated binding before importing the schema-initializing app."""
+def _validated_config(*, seed_only=False):
+    """Load the clean process environment without importing the app or DB."""
     if Path(".env").exists() or Path(".env").is_symlink():
         raise StagingPreflightError("Same-host sandbox requires a fresh directory without dotenv")
     if any(name in sys.modules for name in ("app.config", "app.database", "app.main")):
@@ -133,13 +133,24 @@ def _create_app(*, seed_only=False):
     try:
         config = importlib.import_module("app.config")
         config.assert_secret_key_is_safe(config.settings.SECRET_KEY)
-        sqlalchemy = importlib.import_module("sqlalchemy")
         _validate(config.settings, os.environ, importlib.import_module("sqlalchemy.engine").make_url,
                   seed_only=seed_only)
+        return config.settings
+    except StagingPreflightError:
+        raise
+    except Exception:
+        raise StagingPreflightError("Same-host sandbox configuration is invalid") from None
+
+
+def _create_app(*, seed_only=False):
+    """Validate the dedicated binding before importing the schema-initializing app."""
+    settings = _validated_config(seed_only=seed_only)
+    try:
+        sqlalchemy = importlib.import_module("sqlalchemy")
         dist = Path(os.environ["IELTS_BILLING_TEST_DIST"])
         if not dist.is_absolute() or ('src="' + PREFIX + '/assets/') not in (dist / "index.html").read_text():
             raise StagingPreflightError("Same-host sandbox requires the dedicated prefixed build")
-        config.settings.TTS_AUDIO_DIR = str(dist / "audio")
+        settings.TTS_AUDIO_DIR = str(dist / "audio")
         db = importlib.import_module("app.database")
         validate_binding(db, DB_TARGET, sqlalchemy.text)
         api = _load_fixture_app()

@@ -83,9 +83,21 @@ doesn't accept passwords, tokens or cookies. Do not change the gate to make
 the command pass. A successful allowed check is not a substitute for the
 separate denied-source check or a completed Stripe checkout.
 
-Confirm public webhook reachability without successful execution. Then
-enable only this isolated runtime, confirm the pre-created Stripe Price, and
-exercise $19 test checkout and signed completion. Capture status only, not
+Confirm public webhook reachability without successful execution. Stop the
+isolated service and, from its clean directory, run
+`python -m app.billing_rehearsal_preflight` as the operator using **exactly**
+the enabled config intended for the isolated service. Confirm the selected Price
+ID against the intended Dashboard entry before loading it. The command reads
+the test account and expanded Price/Product only; it does not contact PostgreSQL,
+create a session or test the webhook signing secret. Do not start the enabled
+service or click checkout until it reports PASS; repeat the check after any
+Stripe account, key or Price change. A wrong configured Price on the first
+click can otherwise leave the learner with a pending order tied to that old ID,
+even if the provider created no session. Do not reset an existing order or
+reuse credentials to work around a failed check.
+
+Then start only this isolated runtime and exercise $19 test checkout and signed
+completion. Capture status only, not
 credentials, Checkout URLs or account/learner details. Start as a fresh seeded
 learner without an active pass and verify a seeded full mock is locked. After
 Stripe returns to the rehearsal origin and the signed event settles, verify

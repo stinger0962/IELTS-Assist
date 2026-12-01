@@ -125,9 +125,9 @@ class StripeTestAdapter:
         if result.get("object") != "account" or result.get("id") != self.scope.account_id:
             raise ValueError("Stripe test key belongs to another account")
 
-    def _selected_price(self, order):
-        price_id = _identifier(order.provider_price_id, "price_")
-        if order.amount_minor != 1900 or order.currency != "USD":
+    def _selected_price(self, price_id, amount_minor, currency):
+        price_id = _identifier(price_id, "price_")
+        if amount_minor != 1900 or currency != "USD":
             raise ValueError("The selected Dashboard Price must be USD19")
         price = _test_object(self._request(
             "GET", f"/v1/prices/{price_id}", params={"expand[]": "product"}), "price")
@@ -143,6 +143,11 @@ class StripeTestAdapter:
                 or product.get("name") != "IELTS 30-Day Study Pass"):
             raise ValueError("Selected Price is not the active IELTS USD19 one-time offer")
         return price_id, product_id
+
+    def verify_selected_offer(self, price_id, amount_minor, currency):
+        """Read only: verify the configured sandbox account and expanded Price."""
+        self._check_account()
+        self._selected_price(price_id, amount_minor, currency)
 
     def create_checkout(self, order: CheckoutRequest):
         self._check_account()
@@ -163,7 +168,8 @@ class StripeTestAdapter:
         }
         selected_price_id, selected_product_id = None, None
         if order.provider_price_id is not None:
-            selected_price_id, selected_product_id = self._selected_price(order)
+            selected_price_id, selected_product_id = self._selected_price(
+                order.provider_price_id, order.amount_minor, order.currency)
             data = {key: value for key, value in data.items()
                     if not key.startswith("line_items[0][price_data]")}
             data["line_items[0][price]"] = selected_price_id

@@ -24,6 +24,7 @@ BILLING_PREFIX = "/__ielts-billing-test/"
 BILLING_RUNBOOK = "docs/qa/same-origin-billing-rehearsal.md"
 BILLING_CHECK = "ops/check-billing-rehearsal.py"
 BILLING_SEED = "backend/app/billing_rehearsal_seed.py"
+BILLING_PROVIDER_CHECK = "backend/app/billing_rehearsal_preflight.py"
 BILLING_INSTRUCTIONS = """# IELTS sandbox rehearsal bundle (not deployed)
 
 For the existing https://annababy.cc/__ielts-billing-test/ path only.
@@ -42,7 +43,9 @@ and the approved access gate, use the guarded launcher only:
 
 Set PYTHONPATH to the extracted backend directory and IELTS_BILLING_TEST_DIST
 to the extracted frontend directory. Start with both billing flags off
-until the runbook preflight checks pass. Never run app.main:app or overwrite the
+until the runbook isolation checks pass. With the service stopped, run
+`python -m app.billing_rehearsal_preflight` using the exact enabled test settings
+before letting the learner click checkout. Never run app.main:app or overwrite the
 ordinary frontend's assets. Keep the test namespace gated; only the exact
 signed sandbox webhook POST is exempt from the operator gate.
 
@@ -156,8 +159,9 @@ def package(repo, revision, output, *, same_origin=False):
         # arbitrary backend/docs entries in the artifact.
         if same_origin and (not (source / "backend/app/same_origin_sandbox.py").is_file()
                             or not (source / BILLING_RUNBOOK).is_file()
-                            or not (source / BILLING_SEED).is_file()):
-            raise ValueError("Revision lacks the guarded billing launcher, runbook or synthetic seed")
+                            or not (source / BILLING_SEED).is_file()
+                            or not (source / BILLING_PROVIDER_CHECK).is_file()):
+            raise ValueError("Revision lacks the guarded billing launcher, runbook, seed or provider check")
         files = ({"BILLING-TEST-README.md": BILLING_INSTRUCTIONS.encode()} if same_origin
                  else {"STAGING-README.md": INSTRUCTIONS.encode()})
         if same_origin and (source / BILLING_CHECK).is_file():
