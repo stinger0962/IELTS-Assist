@@ -1,5 +1,6 @@
 """Edge/launcher regressions: no proxy, production data or external Stripe traffic."""
 from types import SimpleNamespace
+from urllib.parse import parse_qs
 from unittest.mock import Mock
 
 import httpx
@@ -17,7 +18,8 @@ from app.same_origin_sandbox import _build_app, _validate
 from app.services.checkout import CheckoutSession, GatewayScope
 from app.services.stripe_test import StripeTestAdapter
 from app.staging import StagingPreflightError
-from tests.test_stripe_precreated_price import PRICE_ID
+from tests.test_stripe_precreated_price import DashboardPriceFixture, PRICE_ID
+from tests.test_stripe_test_adapter import NOW, SECRET, signed
 
 
 def configuration():
@@ -221,3 +223,74 @@ def test_synthetic_learner_can_sign_in_to_guarded_practice_without_unearned_mock
         assert edge.get(PREFIX + "/api/study-pass", headers=auth).json()["full_mock_access"] is False
         assert edge.get(PREFIX + "/api/generate/daily-reading", headers=auth).json()["practices"] == []
         assert edge.post(PREFIX + "/api/auth/register", headers={"Origin": ORIGIN}).status_code == 404
+
+
+
+def test_seeded_learner_settles_selected_price_through_rehearsal_namespace(
+        client, test_db, flags, monkeypatch, tmp_path):
+    from app.billing_rehearsal_seed import EMAIL, _seed_fixture
+    from app.services.auth import get_password_hash, verify_password
+
+    password = "synthetic namespaced checkout password"
+    user_id, practice_id = _seed_fixture(test_db, password, get_password_hash, verify_password)
+    test_db.commit()
+    monkeypatch.setattr(app.state, "same_origin_rehearsal", True, raising=False)
+    monkeypatch.setattr(app.state, "practice_auto_replenishment_enabled", False, raising=False)
+    monkeypatch.setattr(settings, "STRIPE_TEST_SECRET_KEY", "sk_test_not_a_real_key")
+    monkeypatch.setattr(settings, "STRIPE_TEST_WEBHOOK_SECRET", SECRET)
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("Rehearsal fixture")
+    provider = DashboardPriceFixture()
+    provider.session.update(status="open", payment_status="unpaid", payment_intent=None)
+    api = PREFIX + "/api"
+
+    def respond(request):
+        if request.method == "POST":
+            fields = parse_qs(request.content.decode())
+            assert fields["line_items[0][price]"] == [PRICE_ID]
+            assert fields["success_url"][0].startswith(ORIGIN + PREFIX + "/checkout/return?order_id=")
+            assert fields["cancel_url"][0].startswith(ORIGIN + PREFIX + "/checkout/cancel?order_id=")
+            metadata = {name: fields[f"metadata[{name}]"][0] for name in provider.session["metadata"]}
+            assert metadata["user_id"] == str(user_id)
+            provider.session.update(metadata=metadata, client_reference_id=metadata["order_id"])
+            provider.payment["metadata"] = metadata.copy()
+        return provider.respond(request)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        monkeypatch.setattr(checkout, "_adapter_factory", lambda **kwargs: StripeTestAdapter(
+            **kwargs, http_client=transport, clock=lambda: NOW))
+        with TestClient(_build_app(app, tmp_path), base_url=ORIGIN) as edge:
+            origin = {"Origin": ORIGIN}
+            login = edge.post(api + "/auth/login", headers=origin,
+                              data={"username": EMAIL, "password": password})
+            assert login.status_code == 200 and "set-cookie" not in login.headers
+            auth = {"Authorization": "Bearer " + login.json()["access_token"]}
+            assert edge.get(PREFIX + "/practice").status_code == 200
+            assert edge.get(api + "/checkout/offer", headers=auth).json()["amount_minor"] == 1900
+            assert edge.get(api + "/study-pass", headers=auth).json()["full_mock_access"] is False
+            daily = api + "/generate/daily-reading"
+            assert edge.get(daily, headers=auth).json() == {"practices": []}
+
+            created = edge.post(api + "/checkout/orders", headers={**origin, **auth},
+                                json={"idempotency_key": "fixture-first-checkout"})
+            assert created.status_code == 200, created.text
+            order_id = created.json()["id"]
+            receipt = api + "/checkout/orders/" + order_id
+            assert edge.get(PREFIX + "/checkout/return", params={"order_id": order_id}).status_code == 200
+            assert edge.get(receipt, headers=auth).json()["state"] == "pending"
+            assert edge.get(receipt).status_code == 401
+            assert test_db.query(StudyPassGrant).count() == 0
+
+            provider.session.update(status="complete", payment_status="paid", payment_intent="pi_fixture")
+            body, proof = signed()
+            for _ in range(2):
+                settled = edge.post(api + "/checkout/webhook", content=body, headers=proof)
+                assert settled.status_code == 200, settled.text
+                assert settled.json() == {"received": True}
+            assert edge.get(receipt, headers=auth).json()["state"] == "fulfilled"
+            assert edge.get(api + "/study-pass", headers=auth).json()["full_mock_access"] is True
+            assert [p["practice_db_id"] for p in edge.get(daily, headers=auth).json()["practices"]] == [practice_id]
+            assert test_db.query(CheckoutOrder).count() == 1
+            assert test_db.query(CheckoutEvent).count() == 1
+            assert test_db.query(StudyPassGrant).count() == 1
+            assert sum(r.method == "POST" for r in provider.calls) == 1
