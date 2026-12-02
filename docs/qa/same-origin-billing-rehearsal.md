@@ -83,8 +83,18 @@ doesn't accept passwords, tokens or cookies. Do not change the gate to make
 the command pass. A successful allowed check is not a substitute for the
 separate denied-source check or a completed Stripe checkout.
 
-Confirm public webhook reachability without successful execution. Stop the
-isolated service and, from its clean directory, run
+Before enabling billing, verify the public exception once from outside the
+learner gate, after the isolated upstream is confirmed. Use only the canonical
+no-query `POST /__ielts-billing-test/api/checkout/webhook` on the existing HTTPS
+site. Send a small empty JSON object without a cookie, authorization, Origin or
+Stripe signature; do not follow redirects. With both flags off, the exact
+expected fingerprint is HTTP 503 with JSON `{"detail":"Sandbox checkout is unavailable"}`,
+`Cache-Control: private, no-store` and no `Set-Cookie`. A generic proxy error,
+HTML, redirect or 2xx is not evidence. Verify GET and a nonempty-query POST do
+not reach the checkout handler. Never send probes to the ordinary site's
+checkout path or put this in recurring public polling.
+
+Stop the isolated service and, from its clean directory, run
 `python -m app.billing_rehearsal_preflight` as the operator using **exactly**
 the enabled config intended for the isolated service. Confirm the selected Price
 ID against the intended Dashboard entry before loading it. The command reads
@@ -96,8 +106,11 @@ click can otherwise leave the learner with a pending order tied to that old ID,
 even if the provider created no session. Do not reset an existing order or
 reuse credentials to work around a failed check.
 
-Then start only this isolated runtime and exercise $19 test checkout and signed
-completion. Capture status only, not
+Then start only this isolated runtime. The same canonical unsigned request
+must now return HTTP 400 with JSON `{"detail":"Invalid sandbox payment notification"}`,
+the same no-store header and no cookie. Neither unsigned result proves that
+Stripe can deliver an authentic event. Exercise $19 test checkout and signed
+completion next. Capture status only, not
 credentials, Checkout URLs or account/learner details. Start as a fresh seeded
 learner without an active pass and verify a seeded full mock is locked. After
 Stripe returns to the rehearsal origin and the signed event settles, verify

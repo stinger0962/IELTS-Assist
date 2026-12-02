@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -9,10 +10,12 @@ from sqlalchemy.engine import make_url
 
 from app.config import settings
 from app.main import app
+from app.models.models import CheckoutEvent, CheckoutOrder, StudyPassGrant
 from app.routers import checkout
 from app.same_origin_route import ORIGIN, PREFIX
 from app.same_origin_sandbox import _build_app, _validate
 from app.services.checkout import CheckoutSession, GatewayScope
+from app.services.stripe_test import StripeTestAdapter
 from app.staging import StagingPreflightError
 from tests.test_stripe_precreated_price import PRICE_ID
 
@@ -131,6 +134,43 @@ def test_fixed_router_only_allows_namespaced_surface(client, auth_token, flags, 
         assert recovered.headers["cache-control"] == "private, no-store"
         adapter.create_checkout.assert_called_once()
         assert edge.get(PREFIX + "/api/checkout/orders/11111111-1111-1111-1111-111111111111", headers=auth).status_code == 404
+
+
+@pytest.mark.parametrize(("enabled", "status", "detail"), [
+    (False, 503, "Sandbox checkout is unavailable"),
+    (True, 400, "Invalid sandbox payment notification"),
+])
+def test_public_webhook_reachability_is_not_settlement(
+        client, test_db, flags, monkeypatch, tmp_path, enabled, status, detail):
+    monkeypatch.setattr(app.state, "same_origin_rehearsal", True, raising=False)
+    monkeypatch.setattr(settings, "STUDY_PASS_ENABLED", enabled)
+    monkeypatch.setattr(settings, "STRIPE_TEST_CHECKOUT_ENABLED", enabled)
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("Rehearsal fixture")
+    request = Mock(side_effect=AssertionError("Unsigned webhook must not reach Stripe"))
+    tables = (CheckoutEvent, CheckoutOrder, StudyPassGrant)
+    before = [test_db.query(t).count() for t in tables]
+    with httpx.Client(transport=httpx.MockTransport(request)) as provider:
+        factory = Mock(side_effect=lambda **kw: StripeTestAdapter(**kw, http_client=provider))
+        monkeypatch.setattr(checkout, "_adapter_factory", factory)
+        endpoint = PREFIX + "/api/checkout/webhook"
+        with TestClient(_build_app(app, tmp_path), base_url=ORIGIN) as edge:
+            # From outside the learner gate: no cookies, signature, or Origin.
+            response = edge.post(endpoint, json={}, follow_redirects=False)
+            assert response.status_code == status
+            assert response.json() == {"detail": detail}
+            assert response.headers["cache-control"] == "private, no-store"
+            assert "set-cookie" not in response.headers
+            if enabled:
+                factory.assert_called_once()
+            else:
+                factory.assert_not_called()
+            factory.reset_mock()
+            assert edge.get(endpoint, follow_redirects=False).status_code == 404
+            assert edge.post(endpoint + "?probe=1", json={}, follow_redirects=False).status_code == 404
+            factory.assert_not_called()
+    request.assert_not_called()
+    assert [test_db.query(t).count() for t in tables] == before
 
 
 def test_inner_checkout_requires_factory_marker_and_root_path(flags, monkeypatch):
