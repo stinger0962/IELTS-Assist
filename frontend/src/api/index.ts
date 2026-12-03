@@ -1,10 +1,14 @@
 import axios from 'axios';
+import { IS_BILLING_TEST, sameOriginApiBase } from '../deployment';
 import { useAppStore } from '../store';
 
-const API_URL = import.meta.env.VITE_API_URL || '/api';
+const API_URL = sameOriginApiBase(import.meta.env.VITE_API_URL);
+// Axios otherwise looks for an origin-wide XSRF cookie on same-origin requests.
+const SANDBOX_CONFIG = IS_BILLING_TEST ? { withXSRFToken: false } : {};
 
 export const api = axios.create({
   baseURL: API_URL,
+  ...SANDBOX_CONFIG,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -13,19 +17,21 @@ export const api = axios.create({
 // Add auth token to requests
 api.interceptors.request.use((config) => {
   const token = useAppStore.getState().token;
-  if (token) {
+  if (token && !config.headers.has('Authorization')) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
 
-// Handle auth errors — only auto-logout when user is already authenticated
-// (prevents clearing a freshly-set token during the login/register flow)
+// Only the session that actually sent a rejected credential can be cleared.
+// A late response must not sign out a different, freshly signed-in learner.
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401 && useAppStore.getState().user !== null) {
-      useAppStore.getState().logout();
+    const { token, logout } = useAppStore.getState();
+    if (error.response?.status === 401 && token && !error.config?.signal?.aborted
+        && error.config?.headers?.get?.('Authorization') === `Bearer ${token}`) {
+      logout();
     }
     return Promise.reject(error);
   }
@@ -39,7 +45,7 @@ export const authAPI = {
     axios.post(
       `${API_URL}/auth/login`,
       new URLSearchParams({ username: email, password }).toString(),
-      { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
+      { ...SANDBOX_CONFIG, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
     ),
   register: (data: { email: string; username: string; password: string; full_name?: string }) =>
     api.post('/auth/register', data),
@@ -47,10 +53,9 @@ export const authAPI = {
     api.post('/auth/forgot-password', { email }),
   resetPassword: (token: string, new_password: string) =>
     api.post('/auth/reset-password', { token, new_password }),
-  // token param bypasses the interceptor — used right after login before store is updated
-  me: (token?: string) => token
-    ? api.get('/auth/me', { headers: { Authorization: `Bearer ${token}` } })
-    : api.get('/auth/me'),
+  // An explicit token is used during boot and after login, even if the store changes.
+  me: (token?: string, signal?: AbortSignal) =>
+    api.get('/auth/me', { signal, headers: token ? { Authorization: `Bearer ${token}` } : undefined }),
   updateSettings: (data: { target_band?: number; test_date?: string; preferred_language?: string }) =>
     api.put('/auth/settings', data),
 };

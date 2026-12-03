@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from './store';
+import { APP_BASE, IS_BILLING_TEST } from './deployment';
 import { authAPI } from './api';
 import './i18n';
 import './styles/global.css';
@@ -10,6 +11,7 @@ import Sidebar from './components/Sidebar';
 import BottomNav from './components/BottomNav';
 import Dashboard from './pages/Dashboard';
 import Practice from './pages/Practice';
+import CheckoutReturn from './pages/CheckoutReturn';
 import Mistakes from './pages/Mistakes';
 import Topics from './pages/Topics';
 import Goals from './pages/Goals';
@@ -42,7 +44,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   const { i18n } = useTranslation();
-  const { theme, language, token, setAuth, logout } = useAppStore();
+  const { theme, language, token } = useAppStore();
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -53,29 +55,49 @@ export default function App() {
   }, [language, i18n]);
 
   useEffect(() => {
-    // Check auth on mount
-    const initAuth = async () => {
-      if (token) {
-        try {
-          const res = await authAPI.me();
-          setAuth(token, res.data);
-        } catch {
-          logout();
+    if (!token || useAppStore.getState().user) return;
+    const controller = new AbortController();
+    let inFlight = false;
+    const hydrate = async () => {
+      const current = useAppStore.getState();
+      if (inFlight || controller.signal.aborted || current.token !== token || current.user) return;
+      inFlight = true;
+      try {
+        const { data } = await authAPI.me(token, controller.signal);
+        if (!controller.signal.aborted && useAppStore.getState().token === token) {
+          useAppStore.getState().setAuth(token, data);
         }
+      } catch {
+        // A current-token 401 ends the session in the API client. A temporary
+        // failure leaves the token in place and can be retried on focus.
+      } finally {
+        inFlight = false;
       }
     };
-    initAuth();
-  }, []);
+    void hydrate();
+    window.addEventListener('focus', hydrate);
+    return () => {
+      window.removeEventListener('focus', hydrate);
+      controller.abort();
+    };
+  }, [token]);
 
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={APP_BASE}>
+      {IS_BILLING_TEST && (
+        <p role="status" style={{ textAlign: 'center', fontWeight: 'bold' }}>
+          Stripe sandbox only. Use a synthetic sign-in and a test card. No real charges.
+        </p>
+      )}
       <Routes>
+        <Route path="/checkout/return" element={<CheckoutReturn />} />
+        <Route path="/checkout/cancel" element={<CheckoutReturn />} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route path="/reset-password" element={<ResetPassword />} />
         
-        <Route path="/" element={
+        <Route path="/" element={IS_BILLING_TEST ? <Navigate to="/practice" replace /> :
           <ProtectedRoute>
             <AppLayout>
               <Dashboard />
