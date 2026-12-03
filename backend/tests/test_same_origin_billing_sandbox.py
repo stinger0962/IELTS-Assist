@@ -1,4 +1,5 @@
 """Edge/launcher regressions: no proxy, production data or external Stripe traffic."""
+import json
 from types import SimpleNamespace
 from urllib.parse import parse_qs
 from unittest.mock import Mock
@@ -226,8 +227,15 @@ def test_synthetic_learner_can_sign_in_to_guarded_practice_without_unearned_mock
 
 
 
+@pytest.mark.parametrize(("payment_evidence", "expected_status", "observations"), [
+    ("captured", None, 0),
+    ("not_captured", 200, 1),
+    ("partial_capture", 200, 1),
+    ("wrong_account", 400, 0),
+    ("provider_unavailable", 503, 0),
+])
 def test_seeded_learner_settles_selected_price_through_rehearsal_namespace(
-        client, test_db, flags, monkeypatch, tmp_path):
+        client, test_db, flags, monkeypatch, tmp_path, payment_evidence, expected_status, observations):
     from app.billing_rehearsal_seed import EMAIL, _seed_fixture
     from app.services.auth import get_password_hash, verify_password
 
@@ -281,8 +289,48 @@ def test_seeded_learner_settles_selected_price_through_rehearsal_namespace(
             assert edge.get(receipt).status_code == 401
             assert test_db.query(StudyPassGrant).count() == 0
 
+            # Neither multiple attempts nor a receipt-page visit may count as a sale.
+            for n in range(8):
+                duplicate = edge.post(api + "/checkout/orders", headers={**origin, **auth},
+                                      json={"idempotency_key": f"fixture-other-attempt-{n}"})
+                assert duplicate.status_code == 409
+            assert test_db.query(CheckoutOrder).count() == 1
+            assert sum(r.method == "POST" for r in provider.calls) == 1
+
+            # A valid completion event and a Session labeled paid are insufficient
+            # if the configured account cannot confirm the full capture.
             provider.session.update(status="complete", payment_status="paid", payment_intent="pi_fixture")
-            body, proof = signed()
+            if expected_status is not None:
+                if payment_evidence == "not_captured":
+                    provider.charge["captured"] = False
+                elif payment_evidence == "partial_capture":
+                    provider.charge["amount_captured"] = 1000
+                elif payment_evidence == "wrong_account":
+                    provider.account = "acct_other_fixture"
+                elif payment_evidence == "provider_unavailable":
+                    provider.status_code = 503
+                body, proof = signed()
+                reply = edge.post(api + "/checkout/webhook", content=body, headers=proof)
+                assert reply.status_code == expected_status, reply.text
+                assert edge.get(receipt, headers=auth).json()["state"] == "pending"
+                assert edge.get(api + "/study-pass", headers=auth).json()["full_mock_access"] is False
+                assert edge.get(daily, headers=auth).json() == {"practices": []}
+                assert test_db.query(CheckoutOrder).one().fulfilled_at is None
+                assert test_db.query(StudyPassGrant).count() == 0
+                events = test_db.query(CheckoutEvent).all()
+                assert [event.outcome for event in events] == ["observed"] * observations
+
+                provider.charge.update(captured=True, amount_captured=1900)
+                provider.account = "acct_fixture"
+                provider.status_code = 200
+                # Failures before an event was processed must allow delivery retry.
+                # A separately delivered event supplies new evidence after a valid pending observation.
+                if observations:
+                    event = json.loads(body)
+                    event.update(id="evt_new_payment_evidence", type="checkout.session.async_payment_succeeded")
+                    body, proof = signed(event)
+            else:
+                body, proof = signed()
             for _ in range(2):
                 settled = edge.post(api + "/checkout/webhook", content=body, headers=proof)
                 assert settled.status_code == 200, settled.text
@@ -291,6 +339,7 @@ def test_seeded_learner_settles_selected_price_through_rehearsal_namespace(
             assert edge.get(api + "/study-pass", headers=auth).json()["full_mock_access"] is True
             assert [p["practice_db_id"] for p in edge.get(daily, headers=auth).json()["practices"]] == [practice_id]
             assert test_db.query(CheckoutOrder).count() == 1
-            assert test_db.query(CheckoutEvent).count() == 1
+            assert test_db.query(CheckoutEvent).count() == 1 + observations
+            assert test_db.query(CheckoutEvent).filter_by(outcome="granted").count() == 1
             assert test_db.query(StudyPassGrant).count() == 1
             assert sum(r.method == "POST" for r in provider.calls) == 1
